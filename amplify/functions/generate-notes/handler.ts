@@ -2,7 +2,9 @@
  * EventBridge → this Lambda, when an Amazon Transcribe job is COMPLETED or FAILED.
  *
  *   COMPLETED: status "generating" → read transcript from S3 → Gemini (ai.ts)
- *              → save notes/flashcards/quiz → status "ready"
+ *              → save notes/flashcards/quiz → make PDFs (pdf.ts), save to S3
+ *              → status "ready" (only after the PDFs, or after PDFs failed:
+ *              notes on screen matter more than PDFs)
  *   FAILED / any error: status "failed" with a short, user-friendly error.
  *
  * Job names are "{lectureId}-{timestamp}" (set in lectures-api), so the lectureId
@@ -11,7 +13,7 @@
  * Every Transcribe job in this AWS account + region sends an event, including jobs
  * from teammates' sandboxes. A job whose lecture isn't in OUR table is ignored.
  */
-import type { EventBridgeEvent } from 'aws-lambda';
+import type { Context, EventBridgeEvent } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
@@ -20,9 +22,10 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ULID_PATTERN } from '../lectures-api/ulid';
-import { AiError, generateStudyMaterial } from './ai';
+import { AiError, generateStudyMaterial, type StudyMaterial } from './ai';
+import { buildPdf, PDF_TYPES, type PdfType } from './pdf';
 
 // Region comes from the Lambda environment (set by AWS), never hardcoded.
 const region = process.env.AWS_REGION;
@@ -57,6 +60,7 @@ function log(message: string, details: Record<string, unknown> = {}) {
 
 export const handler = async (
   event: EventBridgeEvent<'Transcribe Job State Change', TranscribeEventDetail>,
+  context: Context,
 ): Promise<void> => {
   const { TranscriptionJobName: jobName, TranscriptionJobStatus: jobStatus } = event.detail;
   log('Transcribe event received', { jobName, jobStatus, eventId: event.id });
@@ -145,28 +149,48 @@ export const handler = async (
       quiz: material.quiz.length,
     });
 
+    // 1) Save the results. Status stays "generating" until the PDFs are done.
     await db.send(
       new UpdateCommand({
         TableName: TABLE_NAME,
         Key: key,
         UpdateExpression:
-          'SET #status = :ready, notes = :notes, flashcards = :flashcards, quiz = :quiz, ' +
-          'aiModels = :models, generatedAt = :now, #error = :null',
+          'SET notes = :notes, flashcards = :flashcards, quiz = :quiz, ' +
+          'aiModels = :models, generatedAt = :now',
         ConditionExpression: '#status = :generating',
-        ExpressionAttributeNames: { '#status': 'status', '#error': 'error' },
+        ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: {
-          ':ready': 'ready',
           ':generating': 'generating',
           ':notes': material.notes,
           ':flashcards': material.flashcards,
           ':quiz': material.quiz,
           ':models': material.models,
           ':now': new Date().toISOString(),
+        },
+      }),
+    );
+    log('Notes, flashcards and quiz saved', { lectureId });
+
+    // 2) PDFs. A failure here never fails the lecture.
+    const pdfKeys = await makePdfs(lectureId, lecture.title as string, material, context);
+
+    // 3) Done.
+    await db.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: key,
+        UpdateExpression: 'SET #status = :ready, pdfKeys = :pdfKeys, #error = :null',
+        ConditionExpression: '#status = :generating',
+        ExpressionAttributeNames: { '#status': 'status', '#error': 'error' },
+        ExpressionAttributeValues: {
+          ':ready': 'ready',
+          ':generating': 'generating',
+          ':pdfKeys': pdfKeys,
           ':null': null,
         },
       }),
     );
-    log('Status → ready', { lectureId });
+    log('Status → ready', { lectureId, pdfs: Object.keys(pdfKeys) });
   } catch (err) {
     const userMessage = err instanceof AiError ? err.userMessage : MESSAGES.generic;
     console.error(
@@ -180,6 +204,55 @@ export const handler = async (
     await markFailed(key, userMessage, 'generating');
   }
 };
+
+/** Don't start a PDF with less Lambda time left than this. */
+const PDF_MIN_TIME_LEFT_MS = 30_000;
+
+/**
+ * Makes Notes/Flashcards/Quiz PDFs and saves them to processed/{lectureId}/{type}.pdf
+ * (backend-only folder). Each PDF is independent: if one fails it is logged and
+ * skipped. Returns the S3 keys of the PDFs that were saved.
+ */
+async function makePdfs(
+  lectureId: string,
+  title: string,
+  material: StudyMaterial,
+  context: Context,
+): Promise<Partial<Record<PdfType, string>>> {
+  const pdfKeys: Partial<Record<PdfType, string>> = {};
+  for (const type of PDF_TYPES) {
+    if (context.getRemainingTimeInMillis() < PDF_MIN_TIME_LEFT_MS) {
+      console.error(JSON.stringify({ message: 'PDF skipped: Lambda almost out of time', lectureId, type }));
+      continue;
+    }
+    const started = Date.now();
+    try {
+      const pdf = await buildPdf(type, title, material);
+      const key = `processed/${lectureId}/${type}.pdf`;
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: BUCKET_NAME,
+          Key: key,
+          Body: pdf,
+          ContentType: 'application/pdf',
+        }),
+      );
+      pdfKeys[type] = key;
+      log('PDF saved', { lectureId, type, key, bytes: pdf.length, ms: Date.now() - started });
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          message: 'PDF failed (lecture will still be ready)',
+          lectureId,
+          type,
+          error: (err as Error).message,
+          stack: (err as Error).stack,
+        }),
+      );
+    }
+  }
+  return pdfKeys;
+}
 
 /** Reads Transcribe's output JSON and returns results.transcripts[0].transcript. */
 async function readTranscript(key: string): Promise<string> {

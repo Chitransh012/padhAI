@@ -2,7 +2,8 @@ import { defineFunction, secret } from '@aws-amplify/backend';
 
 /**
  * Runs when an Amazon Transcribe job finishes (EventBridge rule in amplify/backend.ts).
- * COMPLETED: transcript → Gemini → notes, flashcards, quiz saved on the lecture.
+ * COMPLETED: transcript → Gemini → notes, flashcards, quiz saved on the lecture
+ *            → Notes/Flashcards/Quiz PDFs (pdfkit + bundled Noto fonts) → "ready".
  * FAILED:    lecture marked "failed".
  *
  * The Gemini key is an Amplify secret, never in code or GitHub. Set it once:

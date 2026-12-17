@@ -47,6 +47,8 @@ const MAX_DURATION_SEC = 14400; // 4 hours
 const MAX_TITLE_LENGTH = 200;
 const MEDIA_URL_SECONDS = 3600; // 1 hour
 const PDF_TYPES = ['notes', 'flashcards', 'quiz'] as const;
+const PDF_LABELS = { notes: 'Notes', flashcards: 'Flashcards', quiz: 'Quiz' } as const;
+const PDF_URL_SECONDS = 300; // 5 minutes
 
 /** File extensions we accept, and the Amazon Transcribe MediaFormat for each. */
 const MEDIA_FORMATS: Record<string, MediaFormat> = {
@@ -351,15 +353,48 @@ async function getLecture(event: APIGatewayProxyEvent) {
   });
 }
 
-/** GET /lectures/{id}/pdf/{type} – PDFs come later. */
+/** GET /lectures/{id}/pdf/{type} – a 5-minute download link, for the lecture's owner only. */
 async function getPdf(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
   const userId = callerSub(event);
-  const type = event.pathParameters?.type;
-  if (!PDF_TYPES.includes(type as (typeof PDF_TYPES)[number])) {
+  const type = event.pathParameters?.type as (typeof PDF_TYPES)[number];
+  if (!PDF_TYPES.includes(type)) {
     throw new HttpError(400, 'type must be "notes", "flashcards" or "quiz".');
   }
-  await getOwnLecture(userId, event.pathParameters?.id);
-  throw new HttpError(404, 'PDF not ready');
+  // getOwnLecture only finds lectures of this user (404 otherwise).
+  const lecture = await getOwnLecture(userId, event.pathParameters?.id);
+  const key = lecture.pdfKeys?.[type];
+  // Only our own PDF keys (backend-only folder) are ever signed.
+  if (!key || !key.startsWith(`processed/${lecture.lectureId}/`)) {
+    throw new HttpError(404, 'PDF not ready');
+  }
+
+  const fileName = `${lecture.title} - ${PDF_LABELS[type]}.pdf`;
+  const url = await getSignedUrl(
+    s3,
+    new GetObjectCommand({
+      Bucket: BUCKET_NAME,
+      Key: key,
+      ResponseContentType: 'application/pdf',
+      ResponseContentDisposition: attachmentHeader(fileName),
+    }),
+    { expiresIn: PDF_URL_SECONDS },
+  );
+  return json(event, 200, { url });
+}
+
+/**
+ * Content-Disposition for a download with a nice file name, e.g.
+ * "DSA Lecture 7 - Notes.pdf". filename= is a plain-ASCII fallback for old
+ * browsers; filename*= carries the real name (Hindi too) as UTF-8 (RFC 6266).
+ */
+function attachmentHeader(fileName: string): string {
+  const clean = fileName
+    .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]+/g, ' ') // not allowed in file names / headers
+    .replace(/\s+/g, ' ')
+    .trim();
+  const ascii = clean.normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim() || 'lecture.pdf';
+  const utf8 = encodeURIComponent(clean).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
 }
 
 // ---------- router ----------

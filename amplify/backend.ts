@@ -13,7 +13,7 @@ import { generateNotes } from './functions/generate-notes/resource';
 /**
  * padhAI backend (owner: Tanish).
  * Region: whatever your AWS profile uses (we use ap-southeast-2). Never hardcode it.
- * Next: PDFs.
+ * Pipeline: upload → lectures-api (Transcribe) → EventBridge → generate-notes (Gemini + PDFs).
  * API contract: see ../API.md
  * @see https://docs.amplify.aws/react/build-a-backend/
  */
@@ -119,6 +119,18 @@ apiFunction.addToRolePolicy(
     sid: 'ReadLectureUploads',
     actions: ['s3:GetObject'],
     resources: [bucket.arnForObjects('lectures/*')],
+  }),
+);
+// GET /lectures/{id}/pdf/{type} signs a download link; the signer needs read access.
+// Only the 3 PDF names, not transcripts.
+const pdfObjectArns = ['notes', 'flashcards', 'quiz'].map((type) =>
+  bucket.arnForObjects(`processed/*/${type}.pdf`),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadLecturePdfs',
+    actions: ['s3:GetObject'],
+    resources: pdfObjectArns,
   }),
 );
 // Amazon Transcribe. Transcribe reads the media and writes the transcript using
@@ -243,6 +255,7 @@ backend.generateNotes.addEnvironment('TABLE_NAME', lecturesTable.tableName);
 backend.generateNotes.addEnvironment('BUCKET_NAME', bucket.bucketName);
 
 // Least privilege: find the lecture by lectureId (GSI), read it, update it,
+// write its 3 PDFs,
 // and read transcripts only (not the user uploads).
 notesFunction.addToRolePolicy(
   new iam.PolicyStatement({
@@ -263,6 +276,13 @@ notesFunction.addToRolePolicy(
     sid: 'ReadTranscripts',
     actions: ['s3:GetObject'],
     resources: [bucket.arnForObjects('processed/*/transcript.json')],
+  }),
+);
+notesFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'WriteLecturePdfs',
+    actions: ['s3:PutObject'],
+    resources: pdfObjectArns,
   }),
 );
 
