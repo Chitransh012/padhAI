@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { CircleCheck, CloudUpload, FileAudio, FileVideo, LoaderCircle, RotateCcw, Type, Upload, X } from 'lucide-react'
-import type { CreateLectureBody, FileType, LectureSummary } from '../../types/lecture.ts'
+import type { CreateLectureBody, FileType } from '../../types/lecture.ts'
 import { Field } from '../form/Field.tsx'
 import { FormAlert } from '../form/FormAlert.tsx'
 import { readMediaDuration } from '../../lib/media.ts'
 import { isCancelError, uploadErrorMessage, uploadLectureFile, type UploadHandle } from '../../lib/storage.ts'
+import { createLecture, isUnauthorized } from '../../api/lectures.ts'
+import { useSignInAgain } from '../../auth/useSignInAgain.ts'
 import {
   ACCEPT,
   MAX_BYTES,
@@ -22,17 +24,23 @@ type Picked = { file: File; fileType: FileType; durationSec: number | null }
 type Phase =
   | { kind: 'idle' }
   | { kind: 'uploading'; percent: number }
+  | { kind: 'creating' }
   | { kind: 'error'; message: string }
   | { kind: 'cancelled' }
 
+/** File already in S3 but POST /lectures failed: retrying only re-sends the POST. */
+type Uploaded = { file: File; body: CreateLectureBody }
+
 /**
  * Title + drag-and-drop file box. Checks type, 2 GB and 4 hour limits in the browser,
- * then uploads the file to S3 with a progress bar and Cancel.
- * `onUploaded` receives a temporary grid card and the body for POST /lectures (sent in Step 11).
+ * uploads the file to S3 with a progress bar and Cancel, then calls POST /lectures,
+ * which creates the record and starts processing. `onCreated` lets the page refresh its list.
  */
-export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummary, body: CreateLectureBody) => void }) {
+export function UploadCard({ onCreated }: { onCreated: (lectureId: string) => void }) {
+  const signInAgain = useSignInAgain()
   const inputRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<UploadHandle | null>(null)
+  const [uploaded, setUploaded] = useState<Uploaded | null>(null)
   const [title, setTitle] = useState('')
   const [picked, setPicked] = useState<Picked | null>(null)
   const [titleError, setTitleError] = useState<string>()
@@ -42,7 +50,9 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [success, setSuccess] = useState<string | null>(null)
 
-  const uploading = phase.kind === 'uploading'
+  const creating = phase.kind === 'creating'
+  // `uploading` = busy: the form is locked while the file uploads or the record is being created.
+  const uploading = phase.kind === 'uploading' || creating
 
   // While uploading: warn before closing the tab, and cancel if the user leaves the dashboard.
   useEffect(() => {
@@ -58,6 +68,7 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
     setPhase({ kind: 'idle' })
     setFileError(undefined)
     setPicked(null)
+    setUploaded(null)
 
     const type = checkFileType(file)
     if ('error' in type) return setFileError(type.error)
@@ -86,6 +97,7 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
     setPicked(null)
     setFileError(undefined)
     setPhase({ kind: 'idle' })
+    setUploaded(null)
     if (inputRef.current) inputRef.current.value = ''
     // The drop box re-mounts after this render, so focus it on the next tick.
     if (focusDropzone) window.setTimeout(() => inputRef.current?.focus(), 0)
@@ -107,44 +119,52 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
     if (picked.durationSec !== null && picked.durationSec > MAX_SECONDS) return setFileError(TOO_LONG_MESSAGE)
 
     setSuccess(null)
-    setPhase({ kind: 'uploading', percent: 0 })
-    const handle = uploadLectureFile(picked.file, (percent) =>
-      setPhase((p) => (p.kind === 'uploading' && p.percent !== percent ? { kind: 'uploading', percent } : p)),
-    )
-    uploadRef.current = handle
 
-    try {
-      const fileKey = await handle.result
-      const body: CreateLectureBody = {
-        title: cleanTitle,
-        fileKey,
-        fileType: picked.fileType,
-        sizeBytes: picked.file.size,
-        durationSec: picked.durationSec,
-      }
-      // Step 11 sends this to POST /lectures. For now, just log it.
-      console.log('Upload complete. Ready for POST /lectures:', body)
-
-      onUploaded(
-        {
-          lectureId: `local_${crypto.randomUUID()}`,
-          title: cleanTitle,
-          createdAt: new Date().toISOString(),
-          status: 'uploaded',
-          fileType: picked.fileType,
-        },
-        body,
+    // 1. Upload to S3, unless this exact file already made it there on an earlier try.
+    let body: CreateLectureBody
+    if (uploaded && uploaded.file === picked.file) {
+      body = { ...uploaded.body, title: cleanTitle }
+    } else {
+      setPhase({ kind: 'uploading', percent: 0 })
+      const handle = uploadLectureFile(picked.file, (percent) =>
+        setPhase((p) => (p.kind === 'uploading' && p.percent !== percent ? { kind: 'uploading', percent } : p)),
       )
-      setSuccess(`“${cleanTitle}” uploaded. Processing will start automatically once it’s connected to the API.`)
+      uploadRef.current = handle
+      try {
+        const fileKey = await handle.result
+        body = {
+          title: cleanTitle,
+          fileKey,
+          fileType: picked.fileType,
+          sizeBytes: picked.file.size,
+          durationSec: picked.durationSec,
+        }
+        setUploaded({ file: picked.file, body })
+      } catch (err) {
+        if (isCancelError(err)) setPhase({ kind: 'cancelled' })
+        else setPhase({ kind: 'error', message: uploadErrorMessage(err) })
+        return
+      } finally {
+        uploadRef.current = null
+      }
+    }
+
+    // 2. POST /lectures: creates the record and starts processing.
+    setPhase({ kind: 'creating' })
+    try {
+      const { lectureId } = await createLecture(body)
+      setSuccess(`“${cleanTitle}” uploaded. padhAI is processing it now. Watch its status in My lectures below.`)
       setTitle('')
       setTitleError(undefined)
       clearFile({ focusDropzone: false })
+      onCreated(lectureId)
       document.getElementById('lecture-title')?.focus()
     } catch (err) {
-      if (isCancelError(err)) setPhase({ kind: 'cancelled' })
-      else setPhase({ kind: 'error', message: uploadErrorMessage(err) })
-    } finally {
-      uploadRef.current = null
+      if (isUnauthorized(err)) return void signInAgain()
+      setPhase({
+        kind: 'error',
+        message: 'Your file uploaded, but padhAI couldn’t start processing it. Press “Try again”. Your file won’t be uploaded twice.',
+      })
     }
   }
 
@@ -211,8 +231,15 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
                 )}
               </div>
 
+              {creating && (
+                <p className="mt-4 flex items-center gap-1.5 font-mono text-xs text-fg-muted" role="status">
+                  <LoaderCircle className="size-3.5 animate-spin text-brand-400" aria-hidden="true" />
+                  Uploaded. Starting processing…
+                </p>
+              )}
+
               {/* Progress */}
-              {uploading && (
+              {phase.kind === 'uploading' && (
                 <div className="mt-4">
                   <div className="flex items-center justify-between font-mono text-xs">
                     <span className="flex items-center gap-1.5 text-fg-muted">
@@ -306,15 +333,20 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
               </>
             )}
           </p>
-          {uploading ? (
+          {phase.kind === 'uploading' ? (
             <button type="button" className="btn btn-secondary" onClick={() => uploadRef.current?.cancel()}>
               <X className="size-4" aria-hidden="true" />
               Cancel upload
             </button>
+          ) : creating ? (
+            <button type="button" className="btn btn-primary" disabled>
+              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+              Starting…
+            </button>
           ) : (
             <button type="submit" className="btn btn-primary" disabled={checking}>
               {canRetry ? <RotateCcw className="size-4" aria-hidden="true" /> : <Upload className="size-4" aria-hidden="true" />}
-              {canRetry ? 'Try upload again' : 'Upload lecture'}
+              {!canRetry ? 'Upload lecture' : uploaded ? 'Try again' : 'Try upload again'}
             </button>
           )}
         </div>

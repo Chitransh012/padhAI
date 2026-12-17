@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, FileQuestion, Layers, ListChecks, NotebookText } from 'lucide-react'
 import { AppHeader } from '../components/AppHeader.tsx'
@@ -11,7 +11,8 @@ import { QuizView } from '../components/lecture/QuizView.tsx'
 import { Downloads } from '../components/lecture/Downloads.tsx'
 import { FailedView, ProcessingView } from '../components/lecture/ProcessingView.tsx'
 import { FormAlert } from '../components/form/FormAlert.tsx'
-import { getLecture } from '../api/lectures.ts'
+import { getLecture, isUnauthorized } from '../api/lectures.ts'
+import { useSignInAgain } from '../auth/useSignInAgain.ts'
 import type { LectureDetail } from '../types/lecture.ts'
 
 type TabId = 'notes' | 'flashcards' | 'quiz'
@@ -22,16 +23,64 @@ type Load = { state: 'loading' } | { state: 'error' } | { state: 'done'; lecture
 export default function Lecture() {
   const { id = '' } = useParams()
   const [load, setLoad] = useState<Load>({ state: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const signInAgain = useSignInAgain()
+  const signInAgainRef = useRef(signInAgain)
+  useEffect(() => {
+    signInAgainRef.current = signInAgain
+  }, [signInAgain])
 
+  // GET /lectures/{id}. null (404) → "Lecture not found".
   useEffect(() => {
     let active = true
     getLecture(id)
       .then((lecture) => active && setLoad({ state: 'done', lecture }))
-      .catch(() => active && setLoad({ state: 'error' }))
+      .catch((err) => {
+        if (!active) return
+        if (isUnauthorized(err)) return void signInAgainRef.current()
+        setLoad({ state: 'error' })
+      })
     return () => {
       active = false
     }
-  }, [id])
+  }, [id, attempt])
+
+  // While the lecture is processing, refresh every 10 s (skipped while the tab is hidden).
+  // Stops on its own once the status is "ready" or "failed".
+  const status = load.state === 'done' ? load.lecture?.status : undefined
+  const processing = status !== undefined && status !== 'ready' && status !== 'failed'
+  useEffect(() => {
+    if (!processing) return
+    let active = true
+    let inFlight = false
+    const timer = window.setInterval(() => {
+      if (document.hidden || inFlight) return
+      inFlight = true
+      getLecture(id)
+        .then((fresh) => {
+          if (!active) return
+          setLoad((prev) => {
+            const old = prev.state === 'done' ? prev.lecture : null
+            if (!fresh || !old) return { state: 'done', lecture: fresh }
+            // mediaUrl is a signed URL that changes on every request. Keep the one the player
+            // already has, so a refresh doesn't restart the recording mid-play.
+            return { state: 'done', lecture: { ...fresh, mediaUrl: old.mediaUrl ?? fresh.mediaUrl } }
+          })
+        })
+        .catch((err) => {
+          if (!active) return
+          if (isUnauthorized(err)) void signInAgainRef.current()
+          // Other errors: keep showing the current state; the next tick tries again.
+        })
+        .finally(() => {
+          inFlight = false
+        })
+    }, 10_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [processing, id])
 
   return (
     <>
@@ -40,9 +89,16 @@ export default function Lecture() {
         {load.state === 'loading' && <LectureSkeleton />}
         {load.state === 'error' && (
           <FormAlert tone="error">
-            Couldn’t load this lecture. Check your connection and{' '}
-            <button type="button" className="cursor-pointer font-medium underline" onClick={() => window.location.reload()}>
-              try again
+            Couldn’t load this lecture right now. Check your connection, then{' '}
+            <button
+              type="button"
+              className="cursor-pointer font-medium underline"
+              onClick={() => {
+                setLoad({ state: 'loading' })
+                setAttempt((n) => n + 1)
+              }}
+            >
+              retry
             </button>
             .
           </FormAlert>
@@ -80,7 +136,7 @@ function LectureContent({ lecture }: { lecture: LectureDetail }) {
         {ready && (
           <aside className="order-last animate-fade-up lg:order-none lg:row-span-2" style={{ animationDelay: '140ms' }}>
             <div className="lg:sticky lg:top-24">
-              <Downloads fileType={lecture.fileType} />
+              <Downloads lectureId={lecture.lectureId} fileType={lecture.fileType} mediaUrl={lecture.mediaUrl} />
             </div>
           </aside>
         )}

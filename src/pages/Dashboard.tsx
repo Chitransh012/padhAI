@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleCheck, CloudUpload, Library, LoaderCircle, TriangleAlert, type LucideIcon } from 'lucide-react'
 import { AppHeader } from '../components/AppHeader.tsx'
 import { UploadCard } from '../components/dashboard/UploadCard.tsx'
 import { LectureCard } from '../components/dashboard/LectureCard.tsx'
 import { FormAlert } from '../components/form/FormAlert.tsx'
 import { useAuth } from '../auth/auth-context.ts'
-import { listLectures } from '../api/lectures.ts'
+import { isUnauthorized, listLectures } from '../api/lectures.ts'
+import { useSignInAgain } from '../auth/useSignInAgain.ts'
 import { isProcessing } from '../lib/lecture-status.ts'
 import type { LectureSummary } from '../types/lecture.ts'
 
@@ -27,18 +28,59 @@ export default function Dashboard() {
   const [hello] = useState(() => greeting(new Date().getHours()))
   const name = firstNameFromEmail(email)
 
+  const signInAgain = useSignInAgain()
+  const signInAgainRef = useRef(signInAgain)
+  useEffect(() => {
+    signInAgainRef.current = signInAgain
+  }, [signInAgain])
+
   const [lectures, setLectures] = useState<LectureSummary[] | null>(null)
   const [loadError, setLoadError] = useState(false)
-
+  const hasList = useRef(false)
+  const latestRequest = useRef(0)
+  const mounted = useRef(true)
   useEffect(() => {
-    let active = true
-    listLectures()
-      .then((list) => active && setLectures(list))
-      .catch(() => active && setLoadError(true))
+    mounted.current = true
     return () => {
-      active = false
+      mounted.current = false
     }
   }, [])
+
+  /** GET /lectures. Only the newest request may update the list (an old poll can't overwrite a fresh one). */
+  const load = useCallback(async () => {
+    const requestId = ++latestRequest.current
+    try {
+      const list = await listLectures()
+      if (!mounted.current || requestId !== latestRequest.current) return
+      hasList.current = true
+      setLectures(list)
+      setLoadError(false)
+    } catch (err) {
+      if (!mounted.current || requestId !== latestRequest.current) return
+      if (isUnauthorized(err)) return void signInAgainRef.current()
+      // A failed background refresh keeps the list on screen; only show the error if there's nothing yet.
+      if (!hasList.current) setLoadError(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  // While anything is still processing, refresh every 10 s (skipped while the tab is hidden).
+  const processing = lectures?.some((l) => l.status !== 'ready' && l.status !== 'failed') ?? false
+  useEffect(() => {
+    if (!processing) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load()
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [processing, load])
+
+  const retry = () => {
+    setLoadError(false)
+    void load()
+  }
 
   const sorted = lectures ? [...lectures].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : null
 
@@ -86,7 +128,7 @@ export default function Dashboard() {
         </ul>
 
         <div className="mt-8 animate-fade-up" style={{ animationDelay: '180ms' }}>
-          <UploadCard onUploaded={(l) => setLectures((prev) => [l, ...(prev ?? [])])} />
+          <UploadCard onCreated={() => void load()} />
         </div>
 
         {/* My lectures */}
@@ -101,9 +143,9 @@ export default function Dashboard() {
           <div className="mt-6" aria-busy={!sorted && !loadError}>
             {loadError ? (
               <FormAlert tone="error">
-                Couldn’t load your lectures. Check your connection and{' '}
-                <button type="button" className="cursor-pointer font-medium underline" onClick={() => window.location.reload()}>
-                  try again
+                Couldn’t load your lectures right now. Check your connection, then{' '}
+                <button type="button" className="cursor-pointer font-medium underline" onClick={retry}>
+                  retry
                 </button>
                 .
               </FormAlert>
