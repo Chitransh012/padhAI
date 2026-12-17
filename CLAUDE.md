@@ -16,7 +16,7 @@ The API between frontend and backend is defined in [API.md](API.md). Do not chan
 ## Tech stack and services
 
 - Frontend: React + Vite + TypeScript + Tailwind CSS
-- AWS Amplify Gen 2 (hosting + backend as code), region **us-east-1**
+- AWS Amplify Gen 2 (hosting + backend as code), region **ap-southeast-2**
 - Amazon Cognito – email sign-up / sign-in
 - Amazon S3 – stores uploaded media and generated PDFs
 - Amazon API Gateway (REST) + AWS Lambda – the API in API.md
