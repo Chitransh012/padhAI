@@ -9,6 +9,7 @@ import { auth } from './auth/resource';
 import { storage } from './storage/resource';
 import { lecturesApi } from './functions/lectures-api/resource';
 import { generateNotes } from './functions/generate-notes/resource';
+import { allowedOrigins } from './allowed-origins';
 
 /**
  * padhAI backend (owner: Tanish).
@@ -66,20 +67,8 @@ const apiStack = Stack.of(apiFunction);
 const bucket = backend.storage.resources.bucket;
 const { userPool } = backend.auth.resources;
 
-// Websites allowed to call the API from a browser (CORS).
-// - local dev server (npm run dev)
-// - the Amplify Hosting site: during an Amplify Hosting build, AWS_APP_ID and
-//   AWS_BRANCH are set, so the default domain https://<branch>.<appId>.amplifyapp.com
-//   is added automatically
-// - extra origins (e.g. a custom domain): comma-separated in EXTRA_ALLOWED_ORIGINS
-const allowedOrigins = ['http://localhost:5173'];
-if (process.env.AWS_APP_ID && process.env.AWS_BRANCH) {
-  const branch = process.env.AWS_BRANCH.replace(/[^a-zA-Z0-9-]/g, '-');
-  allowedOrigins.push(`https://${branch}.${process.env.AWS_APP_ID}.amplifyapp.com`);
-}
-for (const origin of (process.env.EXTRA_ALLOWED_ORIGINS ?? '').split(',')) {
-  if (origin.trim()) allowedOrigins.push(origin.trim());
-}
+// Websites allowed to call the API from a browser (CORS): see allowed-origins.ts.
+const corsOrigins = allowedOrigins();
 
 // DynamoDB table: one item per lecture.
 // Partition key userId (Cognito "sub") + sort key lectureId (ULID = time-sortable),
@@ -104,7 +93,7 @@ backend.lecturesApi.addEnvironment('TABLE_NAME', lecturesTable.tableName);
 backend.lecturesApi.addEnvironment('BUCKET_NAME', bucket.bucketName);
 backend.lecturesApi.addEnvironment('IDENTITY_POOL_ID', cfnIdentityPool.ref);
 backend.lecturesApi.addEnvironment('USER_POOL_PROVIDER_NAME', userPool.userPoolProviderName);
-backend.lecturesApi.addEnvironment('ALLOWED_ORIGINS', allowedOrigins.join(','));
+backend.lecturesApi.addEnvironment('ALLOWED_ORIGINS', corsOrigins.join(','));
 
 // Least-privilege permissions for the Lambda.
 apiFunction.addToRolePolicy(
@@ -183,7 +172,7 @@ const api = new apigateway.RestApi(apiStack, 'LecturesRestApi', {
     throttlingBurstLimit: 100,
   },
   defaultCorsPreflightOptions: {
-    allowOrigins: allowedOrigins,
+    allowOrigins: corsOrigins,
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
   },
