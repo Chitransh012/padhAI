@@ -73,6 +73,12 @@
   --animate-wave: wave 1.2s ease-in-out infinite;              /* audio waveform bars */
   --animate-flow: flow 1s linear infinite;                     /* dashed connector lines */
   --animate-travel: travel 5s linear infinite;                 /* dot moving along a line */
+  --animate-card-in: card-in 280ms var(--ease-out-soft) both;  /* next flashcard / quiz question */
+
+  @keyframes card-in {
+    from { opacity: 0; transform: translateY(8px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
 
   @keyframes shimmer {
     from { background-position: -200% 0; }
@@ -279,7 +285,7 @@
     transition: transform 500ms var(--ease-out-soft);
   }
   .flip[data-flipped="true"] .flip-inner { transform: rotateY(180deg); }
-  .flip-front, .flip-back { position: absolute; inset: 0; backface-visibility: hidden; }
+  .flip-front, .flip-back { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
   .flip-back { transform: rotateY(180deg); }
 
   .page { margin-inline: auto; width: 100%; max-width: var(--container-page); padding-inline: 1rem; }

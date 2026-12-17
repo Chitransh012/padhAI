@@ -3,14 +3,8 @@ import { ArrowRight, FileAudio, FileVideo } from 'lucide-react'
 import type { LectureStatus, LectureSummary } from '../../types/lecture.ts'
 import { StatusBadge } from './StatusBadge.tsx'
 import { isProcessing } from '../../lib/lecture-status.ts'
+import { formatLectureDate } from '../../lib/format.ts'
 
-const dateFormat = new Intl.DateTimeFormat('en-IN', {
-  day: 'numeric',
-  month: 'short',
-  year: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-})
 
 const statusLine: Record<LectureStatus, string> = {
   uploaded: 'Upload received. Processing starts shortly.',
@@ -20,11 +14,24 @@ const statusLine: Record<LectureStatus, string> = {
   failed: 'Something went wrong while processing.',
 }
 
-/** One lecture in the "My lectures" grid. Only ready lectures are clickable. */
+const actionLabel: Record<LectureStatus, string> = {
+  uploaded: 'View progress',
+  transcribing: 'View progress',
+  generating: 'View progress',
+  ready: 'Open lecture',
+  failed: 'See what went wrong',
+}
+
+/**
+ * One lecture in the "My lectures" grid. Every card opens /lecture/:id, which shows the
+ * study material, a progress screen or the error. Exception: the temporary local cards
+ * added by the preview Upload button (id starts with "local_"), which the API can't load.
+ */
 export function LectureCard({ lecture }: { lecture: LectureSummary }) {
   const { lectureId, title, createdAt, status, fileType } = lecture
   const FileIcon = fileType === 'video' ? FileVideo : FileAudio
   const ready = status === 'ready'
+  const clickable = !lectureId.startsWith('local_')
 
   const body = (
     <>
@@ -42,19 +49,24 @@ export function LectureCard({ lecture }: { lecture: LectureSummary }) {
 
       <h3 className="mt-5 text-lg leading-snug font-semibold [overflow-wrap:anywhere]">{title}</h3>
       <p className="mt-1 font-mono text-xs text-fg-subtle">
-        <time dateTime={createdAt}>{dateFormat.format(new Date(createdAt))}</time>
+        <time dateTime={createdAt}>{formatLectureDate(createdAt)}</time>
         <span aria-hidden="true"> · </span>
         {fileType === 'video' ? 'Video' : 'Audio'}
       </p>
 
-      <div className="mt-auto pt-5">
-        {ready ? (
-          <span className="flex items-center justify-between text-sm font-medium text-brand-400">
-            Open lecture
+      <div className="mt-auto space-y-3 pt-5">
+        {!ready && (
+          <p className={`text-sm ${status === 'failed' ? 'text-danger' : 'text-fg-muted'}`}>{statusLine[status]}</p>
+        )}
+        {clickable && (
+          <span
+            className={`flex items-center justify-between text-sm font-medium ${
+              ready ? 'text-brand-400' : 'text-fg-muted group-hover:text-fg'
+            }`}
+          >
+            {actionLabel[status]}
             <ArrowRight className="size-4 transition-transform group-hover:translate-x-1" aria-hidden="true" />
           </span>
-        ) : (
-          <p className={`text-sm ${status === 'failed' ? 'text-danger' : 'text-fg-muted'}`}>{statusLine[status]}</p>
         )}
       </div>
 
@@ -69,7 +81,7 @@ export function LectureCard({ lecture }: { lecture: LectureSummary }) {
 
   const base = 'card relative flex h-full flex-col'
 
-  return ready ? (
+  return clickable ? (
     <Link to={`/lecture/${lectureId}`} className={`${base} card-interactive group`}>
       {body}
     </Link>
