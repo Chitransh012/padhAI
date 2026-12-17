@@ -1,21 +1,30 @@
 import { defineBackend } from '@aws-amplify/backend';
+import { RemovalPolicy, Stack } from 'aws-cdk-lib';
+import * as apigateway from 'aws-cdk-lib/aws-apigateway';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import { auth } from './auth/resource';
 import { storage } from './storage/resource';
+import { lecturesApi } from './functions/lectures-api/resource';
 
 /**
- * padhAI backend (owner: Tanish). Region: ap-southeast-2.
- * Next: API Gateway REST + Lambda, DynamoDB, Transcribe, EventBridge.
+ * padhAI backend (owner: Tanish).
+ * Region: whatever your AWS profile uses (we use ap-southeast-2). Never hardcode it.
+ * Next: Transcribe, EventBridge, Gemini processing, PDFs.
  * API contract: see ../API.md
  * @see https://docs.amplify.aws/react/build-a-backend/
  */
 const backend = defineBackend({
   auth,
   storage,
+  lecturesApi,
 });
 
-// Password rule: at least 8 characters and at least 1 number.
+// ---------------------------------------------------------------------------
+// Auth: password rule = at least 8 characters and at least 1 number.
 // (Amplify's default also demands uppercase, lowercase and a symbol; we relax that.)
-const { cfnUserPool } = backend.auth.resources.cfnResources;
+// ---------------------------------------------------------------------------
+const { cfnUserPool, cfnIdentityPool } = backend.auth.resources.cfnResources;
 cfnUserPool.policies = {
   passwordPolicy: {
     minimumLength: 8,
@@ -27,9 +36,11 @@ cfnUserPool.policies = {
   },
 };
 
-// Big files (up to 2 GB) are uploaded in parts (multipart upload). If an upload
-// is cancelled or the tab closes, the finished parts stay in S3, invisible but
-// still billed. This rule deletes unfinished uploads after 1 day.
+// ---------------------------------------------------------------------------
+// Storage: big files (up to 2 GB) are uploaded in parts (multipart upload). If an
+// upload is cancelled, the finished parts stay in S3, invisible but still billed.
+// This rule deletes unfinished uploads after 1 day.
+// ---------------------------------------------------------------------------
 const { cfnBucket } = backend.storage.resources.cfnResources;
 cfnBucket.lifecycleConfiguration = {
   rules: [
@@ -40,3 +51,153 @@ cfnBucket.lifecycleConfiguration = {
     },
   ],
 };
+
+// ---------------------------------------------------------------------------
+// Lectures API: DynamoDB table + REST API + Lambda.
+// Everything goes in the Lambda's own stack, so stacks don't depend on each
+// other in a circle. The region is the stack's region (from your AWS profile).
+// ---------------------------------------------------------------------------
+const apiFunction = backend.lecturesApi.resources.lambda;
+const apiStack = Stack.of(apiFunction);
+const bucket = backend.storage.resources.bucket;
+const { userPool } = backend.auth.resources;
+
+// Websites allowed to call the API from a browser (CORS).
+// - local dev server (npm run dev)
+// - the Amplify Hosting site: during an Amplify Hosting build, AWS_APP_ID and
+//   AWS_BRANCH are set, so the default domain https://<branch>.<appId>.amplifyapp.com
+//   is added automatically
+// - extra origins (e.g. a custom domain): comma-separated in EXTRA_ALLOWED_ORIGINS
+const allowedOrigins = ['http://localhost:5173'];
+if (process.env.AWS_APP_ID && process.env.AWS_BRANCH) {
+  const branch = process.env.AWS_BRANCH.replace(/[^a-zA-Z0-9-]/g, '-');
+  allowedOrigins.push(`https://${branch}.${process.env.AWS_APP_ID}.amplifyapp.com`);
+}
+for (const origin of (process.env.EXTRA_ALLOWED_ORIGINS ?? '').split(',')) {
+  if (origin.trim()) allowedOrigins.push(origin.trim());
+}
+
+// DynamoDB table: one item per lecture.
+// Partition key userId (Cognito "sub") + sort key lectureId (ULID = time-sortable),
+// so "all my lectures, newest first" is a single Query.
+const lecturesTable = new dynamodb.Table(apiStack, 'LecturesTable', {
+  partitionKey: { name: 'userId', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'lectureId', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY, // hackathon: deleting the backend deletes the data
+});
+// Find a lecture by lectureId alone (used later by the Transcribe-finished Lambda).
+// KEYS_ONLY: it returns userId + lectureId, enough to then read/update the item.
+lecturesTable.addGlobalSecondaryIndex({
+  indexName: 'byLectureId',
+  partitionKey: { name: 'lectureId', type: dynamodb.AttributeType.STRING },
+  projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+});
+
+// Settings the Lambda reads with process.env.
+backend.lecturesApi.addEnvironment('TABLE_NAME', lecturesTable.tableName);
+backend.lecturesApi.addEnvironment('BUCKET_NAME', bucket.bucketName);
+backend.lecturesApi.addEnvironment('IDENTITY_POOL_ID', cfnIdentityPool.ref);
+backend.lecturesApi.addEnvironment('USER_POOL_PROVIDER_NAME', userPool.userPoolProviderName);
+backend.lecturesApi.addEnvironment('ALLOWED_ORIGINS', allowedOrigins.join(','));
+
+// Least-privilege permissions for the Lambda.
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'LecturesTable',
+    actions: ['dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+    resources: [lecturesTable.tableArn, `${lecturesTable.tableArn}/index/*`],
+  }),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadLectureUploads',
+    actions: ['s3:GetObject'],
+    resources: [bucket.arnForObjects('lectures/*')],
+  }),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'IdentityPoolGetId',
+    actions: ['cognito-identity:GetId'],
+    resources: [
+      apiStack.formatArn({
+        service: 'cognito-identity',
+        resource: 'identitypool',
+        resourceName: cfnIdentityPool.ref,
+      }),
+    ],
+  }),
+);
+
+// REST API. Every real route uses the Cognito user pool authorizer; the OPTIONS
+// (CORS preflight) methods created by defaultCorsPreflightOptions have no authorizer.
+const api = new apigateway.RestApi(apiStack, 'LecturesRestApi', {
+  restApiName: 'padhai-lectures-api',
+  description: 'padhAI lectures API (see API.md)',
+  deployOptions: {
+    stageName: 'prod',
+    throttlingRateLimit: 50,
+    throttlingBurstLimit: 100,
+  },
+  defaultCorsPreflightOptions: {
+    allowOrigins: allowedOrigins,
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'],
+  },
+});
+
+// Errors made by API Gateway itself (e.g. 401 from the authorizer, 403, 429, 5XX)
+// never reach the Lambda, so they get CORS headers here. Without these, a missing
+// or expired token would show up in the browser as a confusing "CORS error".
+// The Origin is echoed back: these error bodies contain no user data.
+const errorCorsHeaders = {
+  'Access-Control-Allow-Origin': 'method.request.header.Origin',
+  'Access-Control-Allow-Headers': "'Content-Type,Authorization'",
+  'Access-Control-Allow-Methods': "'GET,POST,OPTIONS'",
+  Vary: "'Origin'",
+};
+api.addGatewayResponse('Default4xx', {
+  type: apigateway.ResponseType.DEFAULT_4XX,
+  responseHeaders: errorCorsHeaders,
+});
+api.addGatewayResponse('Default5xx', {
+  type: apigateway.ResponseType.DEFAULT_5XX,
+  responseHeaders: errorCorsHeaders,
+});
+
+const authorizer = new apigateway.CognitoUserPoolsAuthorizer(apiStack, 'LecturesAuthorizer', {
+  cognitoUserPools: [userPool],
+  identitySource: apigateway.IdentitySource.header('Authorization'),
+});
+const withAuth: apigateway.MethodOptions = {
+  authorizer,
+  authorizationType: apigateway.AuthorizationType.COGNITO,
+};
+const integration = new apigateway.LambdaIntegration(apiFunction);
+
+// /lectures
+const lectures = api.root.addResource('lectures');
+lectures.addMethod('POST', integration, withAuth);
+lectures.addMethod('GET', integration, withAuth);
+// /lectures/{id}
+const lecture = lectures.addResource('{id}');
+lecture.addMethod('GET', integration, withAuth);
+// /lectures/{id}/pdf/{type}
+lecture.addResource('pdf').addResource('{type}').addMethod('GET', integration, withAuth);
+
+// Put the API URL in amplify_outputs.json → custom.API.padhaiApi.endpoint
+// (the frontend reads it from there; see src/api/lectures.ts).
+// api.url is https://<id>.execute-api.<region>.amazonaws.com/prod/
+backend.addOutput({
+  custom: {
+    API: {
+      padhaiApi: {
+        endpoint: api.url,
+        region: apiStack.region,
+        apiName: 'padhaiApi',
+      },
+    },
+  },
+});
