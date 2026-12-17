@@ -2,15 +2,18 @@ import { defineBackend } from '@aws-amplify/backend';
 import { RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { auth } from './auth/resource';
 import { storage } from './storage/resource';
 import { lecturesApi } from './functions/lectures-api/resource';
+import { generateNotes } from './functions/generate-notes/resource';
 
 /**
  * padhAI backend (owner: Tanish).
  * Region: whatever your AWS profile uses (we use ap-southeast-2). Never hardcode it.
- * Next: EventBridge (Transcribe finished), Gemini processing, PDFs.
+ * Next: PDFs.
  * API contract: see ../API.md
  * @see https://docs.amplify.aws/react/build-a-backend/
  */
@@ -18,6 +21,7 @@ const backend = defineBackend({
   auth,
   storage,
   lecturesApi,
+  generateNotes,
 });
 
 // ---------------------------------------------------------------------------
@@ -225,4 +229,49 @@ backend.addOutput({
       },
     },
   },
+});
+
+// ---------------------------------------------------------------------------
+// Notes generation: EventBridge rule "Transcribe Job State Change" (COMPLETED or
+// FAILED) → generate-notes Lambda → Gemini → notes/flashcards/quiz on the lecture.
+// Same stack as the table (both functions are in Amplify's function stack).
+// ---------------------------------------------------------------------------
+const notesFunction = backend.generateNotes.resources.lambda;
+const notesStack = Stack.of(notesFunction);
+
+backend.generateNotes.addEnvironment('TABLE_NAME', lecturesTable.tableName);
+backend.generateNotes.addEnvironment('BUCKET_NAME', bucket.bucketName);
+
+// Least privilege: find the lecture by lectureId (GSI), read it, update it,
+// and read transcripts only (not the user uploads).
+notesFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'FindLectureByLectureId',
+    actions: ['dynamodb:Query'],
+    resources: [`${lecturesTable.tableArn}/index/byLectureId`],
+  }),
+);
+notesFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadAndUpdateLecture',
+    actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
+    resources: [lecturesTable.tableArn],
+  }),
+);
+notesFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadTranscripts',
+    actions: ['s3:GetObject'],
+    resources: [bucket.arnForObjects('processed/*/transcript.json')],
+  }),
+);
+
+new events.Rule(notesStack, 'TranscribeJobFinishedRule', {
+  description: 'padhAI: Transcribe job COMPLETED/FAILED → generate-notes Lambda',
+  eventPattern: {
+    source: ['aws.transcribe'],
+    detailType: ['Transcribe Job State Change'],
+    detail: { TranscriptionJobStatus: ['COMPLETED', 'FAILED'] },
+  },
+  targets: [new targets.LambdaFunction(notesFunction, { retryAttempts: 2 })],
 });
