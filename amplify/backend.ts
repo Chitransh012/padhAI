@@ -10,7 +10,7 @@ import { lecturesApi } from './functions/lectures-api/resource';
 /**
  * padhAI backend (owner: Tanish).
  * Region: whatever your AWS profile uses (we use ap-southeast-2). Never hardcode it.
- * Next: Transcribe, EventBridge, Gemini processing, PDFs.
+ * Next: EventBridge (Transcribe finished), Gemini processing, PDFs.
  * API contract: see ../API.md
  * @see https://docs.amplify.aws/react/build-a-backend/
  */
@@ -106,7 +106,7 @@ backend.lecturesApi.addEnvironment('ALLOWED_ORIGINS', allowedOrigins.join(','));
 apiFunction.addToRolePolicy(
   new iam.PolicyStatement({
     sid: 'LecturesTable',
-    actions: ['dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:Query'],
+    actions: ['dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
     resources: [lecturesTable.tableArn, `${lecturesTable.tableArn}/index/*`],
   }),
 );
@@ -115,6 +115,31 @@ apiFunction.addToRolePolicy(
     sid: 'ReadLectureUploads',
     actions: ['s3:GetObject'],
     resources: [bucket.arnForObjects('lectures/*')],
+  }),
+);
+// Amazon Transcribe. Transcribe reads the media and writes the transcript using
+// the CALLER's permissions (this Lambda's role), so the role needs:
+// - start jobs (only transcription jobs in this account + region)
+// - read the upload: already covered by ReadLectureUploads above
+// - write the transcript to processed/{lectureId}/transcript.json. Transcribe also
+//   writes a small ".write_access_check_file.temp" next to it to test access.
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'StartTranscriptionJobs',
+    actions: ['transcribe:StartTranscriptionJob'],
+    resources: [
+      apiStack.formatArn({ service: 'transcribe', resource: 'transcription-job', resourceName: '*' }),
+    ],
+  }),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'WriteTranscripts',
+    actions: ['s3:PutObject'],
+    resources: [
+      bucket.arnForObjects('processed/*/transcript.json'),
+      bucket.arnForObjects('processed/*/.write_access_check_file.temp'),
+    ],
   }),
 );
 apiFunction.addToRolePolicy(

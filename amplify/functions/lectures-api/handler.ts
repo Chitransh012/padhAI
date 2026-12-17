@@ -13,9 +13,15 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  UpdateCommand,
   type QueryCommandOutput,
 } from '@aws-sdk/lib-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  StartTranscriptionJobCommand,
+  TranscribeClient,
+  type MediaFormat,
+} from '@aws-sdk/client-transcribe';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { CognitoIdentityClient, GetIdCommand } from '@aws-sdk/client-cognito-identity';
 import { ulid, ULID_PATTERN } from './ulid';
@@ -34,12 +40,24 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({ region }), {
 });
 const s3 = new S3Client({ region });
 const cognitoIdentity = new CognitoIdentityClient({ region });
+const transcribe = new TranscribeClient({ region });
 
 const MAX_BYTES = 2147483648; // 2 GB
 const MAX_DURATION_SEC = 14400; // 4 hours
 const MAX_TITLE_LENGTH = 200;
 const MEDIA_URL_SECONDS = 3600; // 1 hour
 const PDF_TYPES = ['notes', 'flashcards', 'quiz'] as const;
+
+/** File extensions we accept, and the Amazon Transcribe MediaFormat for each. */
+const MEDIA_FORMATS: Record<string, MediaFormat> = {
+  mp3: 'mp3',
+  m4a: 'm4a',
+  wav: 'wav',
+  mp4: 'mp4',
+  webm: 'webm',
+};
+/** Lectures may be English, Hindi or Hinglish: let Transcribe pick between these. */
+const LANGUAGE_OPTIONS = ['en-IN', 'hi-IN'] as const;
 
 type Status = 'uploaded' | 'transcribing' | 'generating' | 'ready' | 'failed';
 
@@ -59,6 +77,10 @@ type LectureItem = {
   flashcards?: unknown;
   quiz?: unknown;
   pdfKeys?: Partial<Record<(typeof PDF_TYPES)[number], string>>;
+  /** Amazon Transcribe job name: lectureId + timestamp */
+  transcribeJobName?: string;
+  /** S3 key Transcribe writes the transcript JSON to (backend-only processed/ folder) */
+  transcriptKey?: string;
   error?: string | null;
 };
 
@@ -163,6 +185,10 @@ async function createLecture(event: APIGatewayProxyEvent) {
   if (!identityId || rest.length === 0 || !rest.join('/')) {
     throw new HttpError(400, 'fileKey must look like "lectures/{identityId}/{fileName}".');
   }
+  const extension = fileKey.split('.').pop()?.toLowerCase() ?? '';
+  if (!fileKey.includes('.') || !(extension in MEDIA_FORMATS)) {
+    throw new HttpError(400, 'Unsupported file type. Use mp3, m4a, wav, mp4 or webm.');
+  }
 
   // Security: the folder in fileKey must be the caller's own identity ID.
   // GetId turns the caller's (already verified) ID token into their identity ID.
@@ -201,7 +227,71 @@ async function createLecture(event: APIGatewayProxyEvent) {
     }),
   );
 
+  // Processing starts automatically. If Transcribe can't start, the lecture is
+  // marked "failed" (with an error) but the record still exists, so we still
+  // answer 201: the frontend sees the failure on the dashboard.
+  await startTranscription(item, MEDIA_FORMATS[extension]);
+
   return json(event, 201, { lectureId: item.lectureId });
+}
+
+/**
+ * Starts an Amazon Transcribe job for a new lecture, then sets status "transcribing".
+ * On failure, sets status "failed" with a short error instead (never throws).
+ */
+async function startTranscription(item: LectureItem, mediaFormat: MediaFormat): Promise<void> {
+  const key = { userId: item.userId, lectureId: item.lectureId };
+  // Job names must be unique in the account+region: lectureId + timestamp.
+  const jobName = `${item.lectureId}-${Date.now()}`;
+  // Backend-only folder: browsers have no access to processed/ (see storage/resource.ts).
+  const transcriptKey = `processed/${item.lectureId}/transcript.json`;
+
+  try {
+    await transcribe.send(
+      new StartTranscriptionJobCommand({
+        TranscriptionJobName: jobName,
+        Media: { MediaFileUri: `s3://${BUCKET_NAME}/${item.fileKey}` },
+        MediaFormat: mediaFormat,
+        IdentifyLanguage: true,
+        LanguageOptions: [...LANGUAGE_OPTIONS],
+        OutputBucketName: BUCKET_NAME,
+        OutputKey: transcriptKey,
+      }),
+    );
+  } catch (err) {
+    console.error('StartTranscriptionJob failed', { lectureId: item.lectureId, err });
+    await db.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: key,
+        UpdateExpression: 'SET #status = :failed, #error = :error',
+        ExpressionAttributeNames: { '#status': 'status', '#error': 'error' },
+        ExpressionAttributeValues: {
+          ':failed': 'failed',
+          ':error': 'Could not start transcription. Please try uploading again.',
+        },
+      }),
+    );
+    return;
+  }
+
+  await db.send(
+    new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: key,
+      UpdateExpression: 'SET #status = :transcribing, #job = :job, #transcriptKey = :transcriptKey',
+      ExpressionAttributeNames: {
+        '#status': 'status',
+        '#job': 'transcribeJobName',
+        '#transcriptKey': 'transcriptKey',
+      },
+      ExpressionAttributeValues: {
+        ':transcribing': 'transcribing',
+        ':job': jobName,
+        ':transcriptKey': transcriptKey,
+      },
+    }),
+  );
 }
 
 /** GET /lectures – newest first (lectureId is a ULID, so sort key order = time order). */
