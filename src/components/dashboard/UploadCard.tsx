@@ -1,13 +1,16 @@
-import { useRef, useState, type DragEvent, type FormEvent } from 'react'
-import { CloudUpload, FileAudio, FileVideo, LoaderCircle, Type, Upload, X } from 'lucide-react'
-import type { FileType, LectureSummary } from '../../types/lecture.ts'
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { CircleCheck, CloudUpload, FileAudio, FileVideo, LoaderCircle, RotateCcw, Type, Upload, X } from 'lucide-react'
+import type { CreateLectureBody, FileType, LectureSummary } from '../../types/lecture.ts'
 import { Field } from '../form/Field.tsx'
 import { FormAlert } from '../form/FormAlert.tsx'
 import { readMediaDuration } from '../../lib/media.ts'
+import { isCancelError, uploadErrorMessage, uploadLectureFile, type UploadHandle } from '../../lib/storage.ts'
 import {
   ACCEPT,
   MAX_BYTES,
   MAX_SECONDS,
+  TOO_BIG_MESSAGE,
+  TOO_LONG_MESSAGE,
   checkFileType,
   formatBytes,
   formatDuration,
@@ -16,37 +19,55 @@ import {
 
 type Picked = { file: File; fileType: FileType; durationSec: number | null }
 
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'uploading'; percent: number }
+  | { kind: 'error'; message: string }
+  | { kind: 'cancelled' }
+
 /**
- * Title + drag-and-drop file box. Checks type, 2 GB and 4 hour limits in the browser.
- * No real upload yet: `onUploaded` receives a local lecture with status `uploaded`.
+ * Title + drag-and-drop file box. Checks type, 2 GB and 4 hour limits in the browser,
+ * then uploads the file to S3 with a progress bar and Cancel.
+ * `onUploaded` receives a temporary grid card and the body for POST /lectures (sent in Step 11).
  */
-export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummary) => void }) {
+export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummary, body: CreateLectureBody) => void }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const uploadRef = useRef<UploadHandle | null>(null)
   const [title, setTitle] = useState('')
   const [picked, setPicked] = useState<Picked | null>(null)
   const [titleError, setTitleError] = useState<string>()
   const [fileError, setFileError] = useState<string>()
   const [checking, setChecking] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+  const [success, setSuccess] = useState<string | null>(null)
+
+  const uploading = phase.kind === 'uploading'
+
+  // While uploading: warn before closing the tab, and cancel if the user leaves the dashboard.
+  useEffect(() => {
+    if (!uploading) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [uploading])
+  useEffect(() => () => uploadRef.current?.cancel(), [])
 
   async function acceptFile(file: File) {
-    setNotice(null)
+    setSuccess(null)
+    setPhase({ kind: 'idle' })
     setFileError(undefined)
     setPicked(null)
 
     const type = checkFileType(file)
     if ('error' in type) return setFileError(type.error)
-    if (file.size > MAX_BYTES) {
-      return setFileError(`This file is ${formatBytes(file.size)}. The limit is 2 GB.`)
-    }
+    if (file.size > MAX_BYTES) return setFileError(TOO_BIG_MESSAGE)
 
     setChecking(true)
+    // null when the browser can't tell (e.g. some WEBM files): allowed, the backend checks again.
     const durationSec = await readMediaDuration(file, type.fileType)
     setChecking(false)
-    if (durationSec !== null && durationSec > MAX_SECONDS) {
-      return setFileError(`This recording is ${formatDuration(durationSec)} long. The limit is 4 hours.`)
-    }
+    if (durationSec !== null && durationSec > MAX_SECONDS) return setFileError(TOO_LONG_MESSAGE)
 
     setPicked({ file, fileType: type.fileType, durationSec })
     setTitle((t) => t || titleFromFileName(file.name))
@@ -56,6 +77,7 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
   function onDrop(e: DragEvent) {
     e.preventDefault()
     setDragging(false)
+    if (uploading) return
     const files = e.dataTransfer.files
     if (files.length > 0) void acceptFile(files[0])
   }
@@ -63,36 +85,72 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
   function clearFile({ focusDropzone }: { focusDropzone: boolean }) {
     setPicked(null)
     setFileError(undefined)
+    setPhase({ kind: 'idle' })
     if (inputRef.current) inputRef.current.value = ''
     // The drop box re-mounts after this render, so focus it on the next tick.
     if (focusDropzone) window.setTimeout(() => inputRef.current?.focus(), 0)
   }
 
-  function submit(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault()
-    const tErr = !title.trim() ? 'Give your lecture a title.' : title.trim().length > 120 ? 'Keep the title under 120 characters.' : undefined
+    if (uploading || checking) return
+    const cleanTitle = title.trim()
+    const tErr = !cleanTitle ? 'Give your lecture a title.' : cleanTitle.length > 120 ? 'Keep the title under 120 characters.' : undefined
     const fErr = picked ? undefined : fileError ?? 'Choose a lecture recording to upload.'
     setTitleError(tErr)
     setFileError(fErr)
     if (tErr) return document.getElementById('lecture-title')?.focus()
     if (fErr || !picked) return inputRef.current?.focus()
 
-    // TODO: real upload (S3) + POST /lectures with { title, fileKey, fileType, sizeBytes, durationSec }
-    onUploaded({
-      lectureId: `local_${crypto.randomUUID()}`,
-      title: title.trim(),
-      createdAt: new Date().toISOString(),
-      status: 'uploaded',
-      fileType: picked.fileType,
-    })
-    setNotice(`“${title.trim()}” added. Real uploading isn’t connected yet, so this is a preview.`)
-    setTitle('')
-    setTitleError(undefined)
-    clearFile({ focusDropzone: false })
-    document.getElementById('lecture-title')?.focus()
+    // Re-check the limits right before uploading (never upload a file that breaks them).
+    if (picked.file.size > MAX_BYTES) return setFileError(TOO_BIG_MESSAGE)
+    if (picked.durationSec !== null && picked.durationSec > MAX_SECONDS) return setFileError(TOO_LONG_MESSAGE)
+
+    setSuccess(null)
+    setPhase({ kind: 'uploading', percent: 0 })
+    const handle = uploadLectureFile(picked.file, (percent) =>
+      setPhase((p) => (p.kind === 'uploading' && p.percent !== percent ? { kind: 'uploading', percent } : p)),
+    )
+    uploadRef.current = handle
+
+    try {
+      const fileKey = await handle.result
+      const body: CreateLectureBody = {
+        title: cleanTitle,
+        fileKey,
+        fileType: picked.fileType,
+        sizeBytes: picked.file.size,
+        durationSec: picked.durationSec,
+      }
+      // Step 11 sends this to POST /lectures. For now, just log it.
+      console.log('Upload complete. Ready for POST /lectures:', body)
+
+      onUploaded(
+        {
+          lectureId: `local_${crypto.randomUUID()}`,
+          title: cleanTitle,
+          createdAt: new Date().toISOString(),
+          status: 'uploaded',
+          fileType: picked.fileType,
+        },
+        body,
+      )
+      setSuccess(`“${cleanTitle}” uploaded. Processing will start automatically once it’s connected to the API.`)
+      setTitle('')
+      setTitleError(undefined)
+      clearFile({ focusDropzone: false })
+      document.getElementById('lecture-title')?.focus()
+    } catch (err) {
+      if (isCancelError(err)) setPhase({ kind: 'cancelled' })
+      else setPhase({ kind: 'error', message: uploadErrorMessage(err) })
+    } finally {
+      uploadRef.current = null
+    }
   }
 
   const PickedIcon = picked?.fileType === 'video' ? FileVideo : FileAudio
+  const percent = phase.kind === 'uploading' ? phase.percent : 0
+  const canRetry = phase.kind === 'error' || phase.kind === 'cancelled'
 
   return (
     <section aria-labelledby="upload-heading" className="card lg:p-8">
@@ -105,7 +163,9 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
       </div>
 
       <form noValidate onSubmit={submit} className="mt-6 space-y-5">
-        {notice && <FormAlert tone="success">{notice}</FormAlert>}
+        {success && <FormAlert tone="success">{success}</FormAlert>}
+        {phase.kind === 'error' && <FormAlert tone="error">{phase.message}</FormAlert>}
+        {phase.kind === 'cancelled' && <FormAlert tone="info">Upload cancelled. Your file is still selected. Upload again whenever you’re ready.</FormAlert>}
 
         <Field
           id="lecture-title"
@@ -120,31 +180,62 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
           placeholder="e.g. Operating Systems – CPU Scheduling"
           maxLength={160}
           autoComplete="off"
+          disabled={uploading}
         />
 
         <div>
           <span className="label" id="file-label">Recording</span>
           {picked ? (
-            <div className="flex items-center gap-4 rounded-lg border border-brand-500/40 bg-brand-600/10 p-4">
-              <span className="grid size-11 shrink-0 place-items-center rounded-md bg-brand-600/20 text-brand-300">
-                <PickedIcon className="size-5" strokeWidth={1.75} aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-medium" title={picked.file.name}>{picked.file.name}</p>
-                <p className="font-mono text-xs text-fg-muted">
-                  {formatBytes(picked.file.size)}
-                  {picked.durationSec !== null && ` · ${formatDuration(picked.durationSec)}`}
-                  {` · ${picked.fileType}`}
-                </p>
+            <div className="rounded-lg border border-brand-500/40 bg-brand-600/10 p-4">
+              <div className="flex items-center gap-4">
+                <span className="grid size-11 shrink-0 place-items-center rounded-md bg-brand-600/20 text-brand-300">
+                  <PickedIcon className="size-5" strokeWidth={1.75} aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium" title={picked.file.name}>{picked.file.name}</p>
+                  <p className="font-mono text-xs text-fg-muted">
+                    {formatBytes(picked.file.size)}
+                    {` · ${picked.durationSec !== null ? formatDuration(picked.durationSec) : 'length unknown'}`}
+                    {` · ${picked.fileType}`}
+                  </p>
+                </div>
+                {!uploading && (
+                  <button
+                    type="button"
+                    onClick={() => clearFile({ focusDropzone: true })}
+                    className="btn btn-ghost size-11 shrink-0 p-0"
+                    aria-label={`Remove ${picked.file.name}`}
+                  >
+                    <X className="size-5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => clearFile({ focusDropzone: true })}
-                className="btn btn-ghost size-11 shrink-0 p-0"
-                aria-label={`Remove ${picked.file.name}`}
-              >
-                <X className="size-5" aria-hidden="true" />
-              </button>
+
+              {/* Progress */}
+              {uploading && (
+                <div className="mt-4">
+                  <div className="flex items-center justify-between font-mono text-xs">
+                    <span className="flex items-center gap-1.5 text-fg-muted">
+                      <LoaderCircle className="size-3.5 animate-spin text-brand-400" aria-hidden="true" />
+                      Uploading… {formatBytes((picked.file.size * percent) / 100)} of {formatBytes(picked.file.size)}
+                    </span>
+                    <span className="text-fg tabular-nums">{percent}%</span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="Upload progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                    className="mt-2 h-2 overflow-hidden rounded-full bg-ink-800"
+                  >
+                    <div
+                      className="h-full origin-left rounded-full bg-brand-500 transition-transform duration-300 ease-out"
+                      style={{ transform: `scaleX(${percent / 100})` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             // The real file input sits inside the label, so the box works with click, keyboard and drag.
@@ -205,11 +296,27 @@ export function UploadCard({ onUploaded }: { onUploaded: (lecture: LectureSummar
         </div>
 
         <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-fg-muted">Processing starts automatically after upload.</p>
-          <button type="submit" className="btn btn-primary" disabled={checking}>
-            <Upload className="size-4" aria-hidden="true" />
-            Upload lecture
-          </button>
+          <p className="flex items-center gap-1.5 text-sm text-fg-muted">
+            {uploading ? (
+              'Keep this tab open until the upload finishes.'
+            ) : (
+              <>
+                <CircleCheck className="size-4 text-fg-subtle" aria-hidden="true" />
+                Processing starts automatically after upload.
+              </>
+            )}
+          </p>
+          {uploading ? (
+            <button type="button" className="btn btn-secondary" onClick={() => uploadRef.current?.cancel()}>
+              <X className="size-4" aria-hidden="true" />
+              Cancel upload
+            </button>
+          ) : (
+            <button type="submit" className="btn btn-primary" disabled={checking}>
+              {canRetry ? <RotateCcw className="size-4" aria-hidden="true" /> : <Upload className="size-4" aria-hidden="true" />}
+              {canRetry ? 'Try upload again' : 'Upload lecture'}
+            </button>
+          )}
         </div>
       </form>
     </section>
