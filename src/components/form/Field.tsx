@@ -28,7 +28,7 @@ export function Field({ id, label, error, icon: Icon, hint, trailing, inputClass
       <div className="relative">
         {Icon && (
           <Icon
-            className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 text-on-paper-muted"
+            className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 field-icon"
             strokeWidth={1.75}
             aria-hidden="true"
           />
@@ -44,7 +44,7 @@ export function Field({ id, label, error, icon: Icon, hint, trailing, inputClass
         {trailing && <div className="absolute inset-y-0 right-1 flex items-center">{trailing}</div>}
       </div>
       {error && (
-        <p id={errorId} className="mt-1.5 flex items-start gap-1.5 text-sm text-danger-on-paper">
+        <p id={errorId} className="field-error mt-1.5 flex items-start gap-1.5 text-sm">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {error}
         </p>

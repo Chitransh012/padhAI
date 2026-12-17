@@ -213,6 +213,24 @@
   .paper .input[aria-invalid="true"] { border-color: var(--color-danger-on-paper); }
   .label { display: block; margin-bottom: 0.375rem; font-size: 0.875rem; font-weight: 500; }
 
+  /* Field icon + error text: ink colours by default, paper colours inside .paper */
+  .field-icon { color: var(--color-fg-subtle); }
+  .paper .field-icon { color: var(--color-on-paper-muted); }
+  .field-error { color: var(--color-danger); }
+  .paper .field-error { color: var(--color-danger-on-paper); }
+
+  /* Form alerts (error / success / info), same rule: ink by default, paper inside .paper */
+  .alert {
+    display: flex; gap: 0.625rem; padding: 0.75rem 0.875rem;
+    border: 1px solid; border-radius: var(--radius-md); font-size: 0.875rem;
+  }
+  .alert-error { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 35%, transparent); background: color-mix(in srgb, var(--color-danger) 8%, transparent); }
+  .alert-success { color: var(--color-success); border-color: color-mix(in srgb, var(--color-success) 35%, transparent); background: color-mix(in srgb, var(--color-success) 8%, transparent); }
+  .alert-info { color: var(--color-fg); border-color: color-mix(in srgb, var(--color-brand-500) 40%, transparent); background: color-mix(in srgb, var(--color-brand-600) 10%, transparent); }
+  .paper .alert-error { color: var(--color-danger-on-paper); border-color: color-mix(in srgb, var(--color-danger-on-paper) 30%, transparent); background: color-mix(in srgb, var(--color-danger-on-paper) 5%, transparent); }
+  .paper .alert-success { color: var(--color-success-on-paper); border-color: color-mix(in srgb, var(--color-success-on-paper) 30%, transparent); background: color-mix(in srgb, var(--color-success-on-paper) 5%, transparent); }
+  .paper .alert-info { color: var(--color-on-paper); border-color: color-mix(in srgb, var(--color-brand-600) 30%, transparent); background: color-mix(in srgb, var(--color-brand-600) 5%, transparent); }
+
   /* Status badge: always pair colour with text (and an icon where possible) */
   .badge {
     display: inline-flex; align-items: center; gap: 0.375rem;
