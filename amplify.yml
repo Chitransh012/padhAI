@@ -1,29 +1,23 @@
-# Amplify Hosting build (Gen 2): deploys the backend (amplify/) and then builds
-# the frontend (src/) from the same branch.
-# Before the first build, set the secret in the Amplify console:
-#   Hosting → Secrets → GEMINI_API_KEY (the Gemini API key, starts with "AIza")
+# Amplify Hosting build: FRONTEND ONLY.
+# The backend (amplify/) is NOT deployed here. It is a separate permanent "prod"
+# backend, deployed from a laptop with:
+#   npx ampx sandbox --identifier prod --once --profile padhai
+# and its outputs are committed as amplify_outputs.prod.json. After each prod
+# deploy, copy amplify_outputs.json to amplify_outputs.prod.json and commit it.
 version: 1
-backend:
-  phases:
-    preBuild:
-      commands:
-        # Vite 8 needs Node 20.19+ or 22.12+; the Lambdas also run on Node 22.
-        - nvm install 22
-        - nvm use 22
-        - node --version
-    build:
-      commands:
-        - npm install --cache .npm --prefer-offline
-        # Deploys amplify/ and writes amplify_outputs.json for the frontend build.
-        - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
 frontend:
   phases:
     preBuild:
       commands:
+        # Vite 8 needs Node 20.19+ or 22.12+.
+        - nvm install 22
         - nvm use 22
         - node --version
+        - npm install --cache .npm --prefer-offline
     build:
       commands:
+        # The frontend imports amplify_outputs.json: use the prod backend's outputs.
+        - cp amplify_outputs.prod.json amplify_outputs.json
         - npm run build
   artifacts:
     baseDirectory: dist
