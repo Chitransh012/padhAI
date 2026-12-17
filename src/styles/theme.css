@@ -1,0 +1,264 @@
+/*
+ * padhAI design tokens + component classes.
+ * Tailwind v4 has no tailwind.config.js: the @theme block below IS the config.
+ * Every token here becomes a utility (e.g. --color-ink-900 -> bg-ink-900).
+ * See src/styles/DESIGN.md for how to use them.
+ */
+
+@theme {
+  /* ---------- Fonts ---------- */
+  --font-sans: "Geist", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  /* ---------- Ink: dark canvas, built from the logo navy #202B3D ---------- */
+  --color-ink-950: #0b0f17; /* page background */
+  --color-ink-900: #141b27; /* cards, panels, nav */
+  --color-ink-800: #1b2433; /* raised: inputs, hover rows, dropdowns */
+  --color-ink-700: #202b3d; /* logo navy: pressed / selected surfaces */
+  --color-line: #2a3548;        /* hairline borders and grid lines */
+  --color-line-strong: #3a4760; /* hover borders, dividers that must show */
+
+  /* ---------- Text on ink ---------- */
+  --color-fg: #e8edf5;        /* headings, body (16:1) */
+  --color-fg-muted: #9aa6b8;  /* secondary text (7:1) */
+  --color-fg-subtle: #7d8899; /* captions, timestamps (4.8:1, minimum for text) */
+
+  /* ---------- Paper: light surface, same colour as the logo background ---------- */
+  --color-paper: #f5f9fc;
+  --color-paper-line: #dfe6ef;
+  --color-on-paper: #202b3d;       /* 13.5:1 */
+  --color-on-paper-muted: #55617a; /* 5.9:1 */
+
+  /* ---------- Brand blue (logo "AI" + data lines) ---------- */
+  --color-brand-300: #8bb8ff;
+  --color-brand-400: #5b9bff; /* links + brand text on ink (6.9:1) */
+  --color-brand-500: #3980f6; /* logo blue: icons, focus ring, fills without text */
+  --color-brand-600: #2b63ea; /* primary button bg, white text 5.2:1 */
+  --color-brand-700: #1f4fc9; /* primary button hover/press */
+
+  /* ---------- Spark orange (logo node): AI moments + markers, used sparingly ---------- */
+  --color-spark-400: #ff7a3d; /* orange text on ink (6.7:1) */
+  --color-spark-500: #e95c14; /* logo orange: squares, dots, progress, accents */
+  --color-spark-700: #c2410c; /* orange text on paper (4.9:1) */
+
+  /* ---------- Status (lecture statuses + feedback) ---------- */
+  --color-success: #34d399;
+  --color-warning: #fbbf24;
+  --color-danger: #f87171;
+  --color-danger-solid: #dc2626;
+
+  /* ---------- Radius: crisp, not bubbly ---------- */
+  --radius-sm: 4px;  /* chips, badges, eyebrow squares */
+  --radius-md: 6px;  /* buttons, inputs */
+  --radius-lg: 10px; /* cards */
+  --radius-xl: 14px; /* dialogs, flashcards */
+
+  /* ---------- Elevation: borders first, shadows only for floating things ---------- */
+  --shadow-card: 0 1px 0 0 rgb(255 255 255 / 0.03) inset, 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --shadow-pop: 0 12px 32px -8px rgb(0 0 0 / 0.6), 0 0 0 1px var(--color-line);
+  --shadow-glow-brand: 0 0 0 1px var(--color-brand-500), 0 0 24px -4px rgb(57 128 246 / 0.5);
+
+  /* ---------- Layout ---------- */
+  --container-page: 72rem;  /* max content width (1152px) */
+  --container-prose: 42rem; /* notes, reading width (~70 chars) */
+
+  /* ---------- Motion ---------- */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-soft: cubic-bezier(0.55, 0, 1, 0.45);
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-fade-up: fade-up 700ms var(--ease-out-soft) both; /* page-load entrance */
+  --animate-float: float 6s ease-in-out infinite;              /* floating cards */
+  --animate-wave: wave 1.2s ease-in-out infinite;              /* audio waveform bars */
+  --animate-flow: flow 1s linear infinite;                     /* dashed connector lines */
+  --animate-travel: travel 5s linear infinite;                 /* dot moving along a line */
+
+  @keyframes shimmer {
+    from { background-position: -200% 0; }
+    to { background-position: 200% 0; }
+  }
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(16px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-8px); }
+  }
+  @keyframes wave {
+    0%, 100% { transform: scaleY(0.35); }
+    50% { transform: scaleY(1); }
+  }
+  @keyframes flow {
+    to { stroke-dashoffset: -20; }
+  }
+  @keyframes travel {
+    from { transform: translateX(0); }
+    to { transform: translateX(100%); }
+  }
+}
+
+/* ---------- Base ---------- */
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: var(--color-ink-950);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  body { line-height: 1.6; }
+  h1, h2, h3, h4 { letter-spacing: -0.02em; line-height: 1.15; text-wrap: balance; }
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+  ::selection { background: rgb(57 128 246 / 0.35); }
+  [id] { scroll-margin-top: 5rem; } /* clear the sticky header on #anchor jumps */
+
+  @media (prefers-reduced-motion: no-preference) {
+    html { scroll-behavior: smooth; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .reveal { opacity: 1 !important; transform: none !important; }
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ---------- Components ---------- */
+@layer components {
+  /* Buttons: one .btn-primary per screen */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+    min-height: 2.75rem; padding: 0 1.125rem;
+    border-radius: var(--radius-md);
+    font-size: 0.9375rem; font-weight: 500; line-height: 1;
+    cursor: pointer; user-select: none; touch-action: manipulation;
+    transition: background-color 150ms var(--ease-out-soft), border-color 150ms var(--ease-out-soft),
+      color 150ms var(--ease-out-soft), transform 100ms var(--ease-out-soft);
+  }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled, .btn[aria-busy="true"] { opacity: 0.45; cursor: not-allowed; }
+
+  .btn-primary { background: var(--color-brand-600); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--color-brand-700); }
+
+  .btn-secondary { background: var(--color-ink-800); color: var(--color-fg); border: 1px solid var(--color-line); }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--color-line-strong); background: var(--color-ink-700); }
+
+  .btn-ghost { color: var(--color-fg-muted); }
+  .btn-ghost:hover:not(:disabled) { color: var(--color-fg); background: var(--color-ink-800); }
+
+  .btn-danger { background: var(--color-danger-solid); color: #fff; }
+  .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+
+  .btn-sm { min-height: 2.25rem; padding: 0 0.75rem; font-size: 0.875rem; }
+  .btn-lg { min-height: 3.25rem; padding: 0 1.5rem; font-size: 1rem; }
+
+  /* Cards */
+  .card {
+    background: var(--color-ink-900);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+    padding: 1.5rem;
+  }
+  .card-interactive { cursor: pointer; transition: border-color 150ms var(--ease-out-soft), background-color 150ms var(--ease-out-soft); }
+  .card-interactive:hover { border-color: var(--color-line-strong); background: var(--color-ink-800); }
+  .card-ai { border-color: rgb(57 128 246 / 0.45); box-shadow: var(--shadow-glow-brand); }
+
+  /* Paper: light surface for dialogs, long-form notes, flashcards, anywhere the logo sits */
+  .paper {
+    background: var(--color-paper);
+    color: var(--color-on-paper);
+    border: 1px solid var(--color-paper-line);
+    border-radius: var(--radius-xl);
+    color-scheme: light;
+  }
+
+  /* Eyebrow label: orange square + mono caps (from the references) */
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500;
+    letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--color-fg-muted);
+  }
+  .eyebrow::before {
+    content: ""; width: 0.5rem; height: 0.5rem; border-radius: 1px;
+    background: var(--color-spark-500);
+  }
+
+  /* Inputs */
+  .input {
+    width: 100%; min-height: 2.75rem; padding: 0 0.875rem;
+    background: var(--color-ink-800); color: var(--color-fg);
+    border: 1px solid var(--color-line); border-radius: var(--radius-md);
+    font-size: 1rem; /* 16px stops iOS zoom */
+    transition: border-color 150ms var(--ease-out-soft);
+  }
+  .input::placeholder { color: var(--color-fg-subtle); }
+  .input:hover { border-color: var(--color-line-strong); }
+  .input:focus-visible { outline: none; border-color: var(--color-brand-500); box-shadow: 0 0 0 3px rgb(57 128 246 / 0.3); }
+  .input[aria-invalid="true"] { border-color: var(--color-danger); }
+  .paper .input { background: #fff; color: var(--color-on-paper); border-color: var(--color-paper-line); }
+  .paper .input::placeholder { color: var(--color-on-paper-muted); }
+  .label { display: block; margin-bottom: 0.375rem; font-size: 0.875rem; font-weight: 500; }
+
+  /* Status badge: always pair colour with text (and an icon where possible) */
+  .badge {
+    display: inline-flex; align-items: center; gap: 0.375rem;
+    padding: 0.25rem 0.5rem; border-radius: var(--radius-sm);
+    font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500;
+    letter-spacing: 0.04em; text-transform: uppercase;
+    border: 1px solid currentColor;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+  .badge-uploaded { color: var(--color-fg-muted); }
+  .badge-transcribing { color: var(--color-brand-400); }
+  .badge-generating { color: var(--color-spark-400); }
+  .badge-ready { color: var(--color-success); }
+  .badge-failed { color: var(--color-danger); }
+
+  /* Loading skeleton */
+  .skeleton {
+    border-radius: var(--radius-md);
+    background: linear-gradient(90deg, var(--color-ink-800) 0%, var(--color-ink-700) 50%, var(--color-ink-800) 100%);
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+
+  /* Reference-style background grid (hero, empty states) */
+  .bg-grid {
+    background-image:
+      linear-gradient(var(--color-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--color-line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
+  }
+
+  /* Scroll reveal: <Reveal> sets data-visible when the element enters the viewport */
+  .reveal {
+    opacity: 0; transform: translateY(16px);
+    transition: opacity 700ms var(--ease-out-soft), transform 700ms var(--ease-out-soft);
+    transition-delay: var(--reveal-delay, 0ms);
+  }
+  .reveal[data-visible="true"] { opacity: 1; transform: none; }
+
+  /* Flip card (flashcards): wrap .flip-inner with .flip-front and .flip-back inside */
+  .flip { perspective: 1000px; }
+  .flip-inner {
+    position: relative; height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 500ms var(--ease-out-soft);
+  }
+  .flip[data-flipped="true"] .flip-inner { transform: rotateY(180deg); }
+  .flip-front, .flip-back { position: absolute; inset: 0; backface-visibility: hidden; }
+  .flip-back { transform: rotateY(180deg); }
+
+  .page { margin-inline: auto; width: 100%; max-width: var(--container-page); padding-inline: 1rem; }
+  @media (min-width: 768px) { .page { padding-inline: 2rem; } }
+}
