@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, FileQuestion, Layers, ListChecks, NotebookText } from 'lucide-react'
 import { AppHeader } from '../components/AppHeader.tsx'
 import { LectureHeader } from '../components/lecture/LectureHeader.tsx'
@@ -11,7 +11,9 @@ import { QuizView } from '../components/lecture/QuizView.tsx'
 import { Downloads } from '../components/lecture/Downloads.tsx'
 import { FailedView, ProcessingView } from '../components/lecture/ProcessingView.tsx'
 import { FormAlert } from '../components/form/FormAlert.tsx'
-import { getLecture, isUnauthorized } from '../api/lectures.ts'
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
+import { deleteLecture, getLecture, isUnauthorized } from '../api/lectures.ts'
+import { restartLecture } from '../lib/retry-lecture.ts'
 import { useSignInAgain } from '../auth/useSignInAgain.ts'
 import type { LectureDetail } from '../types/lecture.ts'
 
@@ -82,6 +84,59 @@ export default function Lecture() {
     }
   }, [processing, id])
 
+  /** Re-read the lecture without the loading skeleton; errors are ignored (the current view stays). */
+  const refreshQuietly = () => {
+    getLecture(id)
+      .then((lecture) => setLoad({ state: 'done', lecture }))
+      .catch((err) => {
+        if (isUnauthorized(err)) void signInAgain()
+      })
+  }
+
+  // Try again (failed lecture): on success switch straight to the progress screen; the
+  // processing refresh above then runs every 10 s until it's ready or failed again.
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState<string | null>(null)
+  async function tryAgain() {
+    setRetrying(true)
+    setRetryError(null)
+    const outcome = await restartLecture(id)
+    setRetrying(false)
+    if (outcome.kind === 'started') {
+      setLoad((prev) =>
+        prev.state === 'done' && prev.lecture
+          ? { state: 'done', lecture: { ...prev.lecture, status: outcome.status, error: null } }
+          : prev,
+      )
+    } else if (outcome.kind === 'unauthorized') {
+      void signInAgain()
+    } else if (outcome.kind === 'stale') {
+      refreshQuietly()
+    } else {
+      setRetryError(outcome.message)
+      if (outcome.refresh) refreshQuietly()
+    }
+  }
+
+  // Delete: confirm in a dialog, then back to the dashboard with a success message.
+  const navigate = useNavigate()
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  async function confirmDelete() {
+    const title = load.state === 'done' ? load.lecture?.title : undefined
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteLecture(id)
+      navigate('/dashboard', { replace: true, state: { notice: title ? `“${title}” was deleted.` : 'Lecture deleted.' } })
+    } catch (err) {
+      setDeleting(false)
+      if (isUnauthorized(err)) return void signInAgain()
+      setDeleteError('Couldn’t delete this lecture right now. Check your connection and try again.')
+    }
+  }
+
   return (
     <>
       <AppHeader />
@@ -103,13 +158,48 @@ export default function Lecture() {
             .
           </FormAlert>
         )}
-        {load.state === 'done' && (load.lecture ? <LectureContent lecture={load.lecture} /> : <NotFound />)}
+        {load.state === 'done' &&
+          (load.lecture ? (
+            <LectureContent
+              lecture={load.lecture}
+              onDelete={() => {
+                setDeleteError(null)
+                setDeleteOpen(true)
+              }}
+              onRetry={() => void tryAgain()}
+              retrying={retrying}
+              retryError={retryError}
+            />
+          ) : (
+            <NotFound />
+          ))}
       </main>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        title="Delete this lecture?"
+        confirmLabel="Delete"
+        busyLabel="Deleting…"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleteOpen(false)}
+      >
+        <p>Its notes, flashcards, quiz and files will be removed permanently.</p>
+      </ConfirmDialog>
     </>
   )
 }
 
-function LectureContent({ lecture }: { lecture: LectureDetail }) {
+type ContentProps = {
+  lecture: LectureDetail
+  onDelete: () => void
+  onRetry: () => void
+  retrying: boolean
+  retryError: string | null
+}
+
+function LectureContent({ lecture, onDelete, onRetry, retrying, retryError }: ContentProps) {
   const [params, setParams] = useSearchParams()
   const tabParam = params.get('tab') as TabId | null
   const tab: TabId = tabParam && TAB_IDS.includes(tabParam) ? tabParam : 'notes'
@@ -127,7 +217,7 @@ function LectureContent({ lecture }: { lecture: LectureDetail }) {
 
   return (
     <>
-      <LectureHeader lecture={lecture} />
+      <LectureHeader lecture={lecture} onDelete={onDelete} />
 
       <div className={`mt-8 grid gap-6 ${ready ? 'lg:grid-cols-[minmax(0,1fr)_17rem]' : ''}`}>
         <div className="min-w-0 animate-fade-up" style={{ animationDelay: '80ms' }}>
@@ -143,7 +233,7 @@ function LectureContent({ lecture }: { lecture: LectureDetail }) {
 
         <div className="min-w-0 animate-fade-up" style={{ animationDelay: '200ms' }}>
           {lecture.status === 'failed' ? (
-            <FailedView error={lecture.error} />
+            <FailedView error={lecture.error} onRetry={onRetry} retrying={retrying} retryError={retryError} />
           ) : !ready ? (
             <ProcessingView status={lecture.status === 'ready' ? 'generating' : lecture.status} />
           ) : (

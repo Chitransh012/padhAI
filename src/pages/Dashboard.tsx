@@ -3,12 +3,15 @@ import { CircleCheck, CloudUpload, Library, LoaderCircle, TriangleAlert, type Lu
 import { AppHeader } from '../components/AppHeader.tsx'
 import { UploadCard } from '../components/dashboard/UploadCard.tsx'
 import { LectureCard } from '../components/dashboard/LectureCard.tsx'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { FormAlert } from '../components/form/FormAlert.tsx'
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
+import { Toast } from '../components/Toast.tsx'
 import { useAuth } from '../auth/auth-context.ts'
-import { isUnauthorized, listLectures } from '../api/lectures.ts'
+import { deleteLecture, isUnauthorized, listLectures } from '../api/lectures.ts'
 import { useSignInAgain } from '../auth/useSignInAgain.ts'
 import { isProcessing } from '../lib/lecture-status.ts'
-import type { LectureSummary } from '../types/lecture.ts'
+import type { LectureStatus, LectureSummary } from '../types/lecture.ts'
 
 function greeting(hour: number) {
   if (hour < 5) return 'Up late'
@@ -80,6 +83,59 @@ export default function Dashboard() {
   const retry = () => {
     setLoadError(false)
     void load()
+  }
+
+  /** Change the list locally and drop any refresh still in flight (it would bring back old data). */
+  const updateList = useCallback((change: (list: LectureSummary[]) => LectureSummary[]) => {
+    latestRequest.current++
+    setLectures((prev) => (prev ? change(prev) : prev))
+  }, [])
+
+  // "Try again" on a card worked: show the new status now; polling picks it up from there.
+  const onStatusChange = useCallback(
+    (lectureId: string, status: LectureStatus) =>
+      updateList((list) => list.map((l) => (l.lectureId === lectureId ? { ...l, status } : l))),
+    [updateList],
+  )
+
+  // Success message. The lecture page sends one here after deleting ({ notice } in the history state).
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [toast, setToast] = useState<string | null>(() => (location.state as { notice?: string } | null)?.notice ?? null)
+  const closeToast = useCallback(() => setToast(null), [])
+  useEffect(() => {
+    // Clear it from history so a page refresh doesn't show it again.
+    if ((location.state as { notice?: string } | null)?.notice) {
+      navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+    }
+  }, [location, navigate])
+
+  // Delete: the card's trash button opens the dialog; the card stays until the API confirms.
+  const [deleteTarget, setDeleteTarget] = useState<LectureSummary | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const openDelete = useCallback((lecture: LectureSummary) => {
+    setDeleteError(null)
+    setDeleteTarget(lecture)
+  }, [])
+
+  async function confirmDelete() {
+    if (!deleteTarget) return
+    const { lectureId, title } = deleteTarget
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteLecture(lectureId)
+      updateList((list) => list.filter((l) => l.lectureId !== lectureId))
+      setDeleteTarget(null)
+      setToast(`“${title}” was deleted.`)
+    } catch (err) {
+      if (isUnauthorized(err)) return void signInAgain()
+      setDeleteError('Couldn’t delete this lecture right now. Check your connection and try again.')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   const sorted = lectures ? [...lectures].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : null
@@ -168,7 +224,12 @@ export default function Dashboard() {
               <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {sorted.map((l) => (
                   <li key={l.lectureId}>
-                    <LectureCard lecture={l} />
+                    <LectureCard
+                      lecture={l}
+                      onStatusChange={onStatusChange}
+                      onRefresh={() => void load()}
+                      onDeleteClick={openDelete}
+                    />
                   </li>
                 ))}
               </ul>
@@ -176,6 +237,23 @@ export default function Dashboard() {
           </div>
         </section>
       </main>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Delete this lecture?"
+        confirmLabel="Delete"
+        busyLabel="Deleting…"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      >
+        {deleteTarget && (
+          <p className="mb-2 font-medium text-on-paper [overflow-wrap:anywhere]">“{deleteTarget.title}”</p>
+        )}
+        <p>Its notes, flashcards, quiz and files will be removed permanently.</p>
+      </ConfirmDialog>
+      <Toast message={toast} onClose={closeToast} />
     </>
   )
 }

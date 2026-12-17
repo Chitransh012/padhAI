@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
-import { ArrowLeft, Check, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, Check, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
 import type { LectureStatus } from '../../types/lecture.ts'
+import { FormAlert } from '../form/FormAlert.tsx'
 
 const STAGES = [
   { status: 'uploaded', label: 'Uploading', active: 'Your recording is safely uploaded. Processing starts in a moment.' },
@@ -78,7 +79,16 @@ export function ProcessingView({ status }: { status: Exclude<LectureStatus, 'rea
   )
 }
 
-export function FailedView({ error }: { error: string | null }) {
+type FailedProps = {
+  error: string | null
+  /** POST /lectures/{id}/retry. On success the page switches to the progress screen. */
+  onRetry: () => void
+  retrying: boolean
+  /** The retry request itself failed. */
+  retryError: string | null
+}
+
+export function FailedView({ error, onRetry, retrying, retryError }: FailedProps) {
   return (
     <section aria-labelledby="failed-heading" className="card border-danger/40 text-center sm:p-10">
       <span className="mx-auto grid size-14 place-items-center rounded-full border border-danger/50 bg-danger/10">
@@ -86,12 +96,29 @@ export function FailedView({ error }: { error: string | null }) {
       </span>
       <h2 id="failed-heading" className="mt-5 text-2xl font-semibold">We couldn’t process this lecture</h2>
       <p role="alert" className="mx-auto mt-3 max-w-md text-fg-muted">
-        {error ?? 'Something went wrong while processing your recording. Please try uploading it again.'}
+        {error ?? 'Something went wrong while processing your recording.'}
       </p>
-      <Link to="/dashboard" className="btn btn-primary mt-8">
-        <ArrowLeft className="size-4" aria-hidden="true" />
-        Back to dashboard
-      </Link>
+
+      {retryError && (
+        <div className="mx-auto mt-6 max-w-md text-left">
+          <FormAlert tone="error">{retryError}</FormAlert>
+        </div>
+      )}
+
+      <div className="mt-8 flex flex-col-reverse items-stretch justify-center gap-3 sm:flex-row sm:items-center">
+        <Link to="/dashboard" className="btn btn-secondary">
+          <ArrowLeft className="size-4" aria-hidden="true" />
+          Back to dashboard
+        </Link>
+        <button type="button" onClick={onRetry} disabled={retrying} aria-busy={retrying} className="btn btn-primary">
+          {retrying ? (
+            <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <RotateCcw className="size-4" aria-hidden="true" />
+          )}
+          {retrying ? 'Restarting…' : 'Try again'}
+        </button>
+      </div>
     </section>
   )
 }

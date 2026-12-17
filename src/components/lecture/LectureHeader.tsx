@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
-import { ArrowLeft, FileAudio, FileVideo } from 'lucide-react'
+import { ArrowLeft, FileAudio, FileVideo, Trash2 } from 'lucide-react'
 import type { LectureSummary } from '../../types/lecture.ts'
 import { StatusBadge } from '../dashboard/StatusBadge.tsx'
 import { formatLectureDate } from '../../lib/format.ts'
 
-export function LectureHeader({ lecture }: { lecture: LectureSummary }) {
+export function LectureHeader({ lecture, onDelete }: { lecture: LectureSummary; onDelete: () => void }) {
   const FileIcon = lecture.fileType === 'video' ? FileVideo : FileAudio
   return (
     <div className="animate-fade-up">
@@ -24,7 +24,13 @@ export function LectureHeader({ lecture }: { lecture: LectureSummary }) {
             </span>
           </p>
         </div>
-        <StatusBadge status={lecture.status} />
+        <div className="flex shrink-0 items-center gap-2">
+          <StatusBadge status={lecture.status} />
+          <button type="button" onClick={onDelete} className="btn btn-ghost btn-sm hover:text-danger">
+            <Trash2 className="size-4" aria-hidden="true" />
+            Delete lecture
+          </button>
+        </div>
       </div>
     </div>
   )

@@ -2,7 +2,7 @@
 // If amplify_outputs.json has no API URL yet, falls back to mock data so the app still works.
 import { fetchAuthSession } from 'aws-amplify/auth'
 import outputs from '../../amplify_outputs.json'
-import type { CreateLectureBody, LectureDetail, LectureSummary } from '../types/lecture.ts'
+import type { CreateLectureBody, LectureDetail, LectureStatus, LectureSummary } from '../types/lecture.ts'
 import { mockLectureDetails } from '../mock/lectures.ts'
 
 export type PdfType = 'notes' | 'flashcards' | 'quiz'
@@ -62,7 +62,7 @@ async function idToken(): Promise<string> {
   throw new ApiError(401, 'Not signed in')
 }
 
-async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Authorization: await idToken() }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
@@ -82,6 +82,8 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
     console.error(`[padhAI] ${method} ${path} → ${res.status}`, text)
     throw new ApiError(res.status, text || res.statusText)
   }
+  // 204 No Content (DELETE) has no body to parse.
+  if (res.status === 204) return undefined as T
   return (await res.json()) as T
 }
 
@@ -149,6 +151,36 @@ export async function getLecture(id: string): Promise<LectureDetail | null> {
     return await request<LectureDetail>('GET', `/lectures/${enc(id)}`)
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return null
+    throw err
+  }
+}
+
+/** POST /lectures/{id}/retry — restart a failed lecture. 409 if it isn't "failed" (any more). */
+export async function retryLecture(id: string): Promise<{ status: Extract<LectureStatus, 'generating' | 'transcribing' | 'failed'> }> {
+  if (usingMockApi) {
+    await fakeLatency()
+    const lecture = mockStore.find((l) => l.lectureId === id)
+    if (!lecture) throw new ApiError(404, 'Lecture not found')
+    if (lecture.status !== 'failed') throw new ApiError(409, 'Only a failed lecture can be retried.')
+    lecture.status = 'transcribing'
+    lecture.error = null
+    return { status: 'transcribing' }
+  }
+  return request('POST', `/lectures/${enc(id)}/retry`)
+}
+
+/** DELETE /lectures/{id} — removes the record and all its files. A 404 counts as done (already gone). */
+export async function deleteLecture(id: string): Promise<void> {
+  if (usingMockApi) {
+    await fakeLatency()
+    const i = mockStore.findIndex((l) => l.lectureId === id)
+    if (i !== -1) mockStore.splice(i, 1)
+    return
+  }
+  try {
+    await request<void>('DELETE', `/lectures/${enc(id)}`)
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return
     throw err
   }
 }
