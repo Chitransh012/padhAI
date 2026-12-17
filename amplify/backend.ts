@@ -184,7 +184,7 @@ const api = new apigateway.RestApi(apiStack, 'LecturesRestApi', {
   },
   defaultCorsPreflightOptions: {
     allowOrigins: allowedOrigins,
-    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
   },
 });
@@ -196,7 +196,7 @@ const api = new apigateway.RestApi(apiStack, 'LecturesRestApi', {
 const errorCorsHeaders = {
   'Access-Control-Allow-Origin': 'method.request.header.Origin',
   'Access-Control-Allow-Headers': "'Content-Type,Authorization'",
-  'Access-Control-Allow-Methods': "'GET,POST,OPTIONS'",
+  'Access-Control-Allow-Methods': "'GET,POST,DELETE,OPTIONS'",
   Vary: "'Origin'",
 };
 api.addGatewayResponse('Default4xx', {
@@ -225,6 +225,9 @@ lectures.addMethod('GET', integration, withAuth);
 // /lectures/{id}
 const lecture = lectures.addResource('{id}');
 lecture.addMethod('GET', integration, withAuth);
+lecture.addMethod('DELETE', integration, withAuth);
+// /lectures/{id}/retry
+lecture.addResource('retry').addMethod('POST', integration, withAuth);
 // /lectures/{id}/pdf/{type}
 lecture.addResource('pdf').addResource('{type}').addMethod('GET', integration, withAuth);
 
@@ -283,6 +286,64 @@ notesFunction.addToRolePolicy(
     sid: 'WriteLecturePdfs',
     actions: ['s3:PutObject'],
     resources: pdfObjectArns,
+  }),
+);
+// If the lecture is deleted while PDFs are being made, generate-notes removes
+// the PDFs it just wrote (the delete route may already have cleaned up S3).
+notesFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'DeletePdfsOfDeletedLecture',
+    actions: ['s3:DeleteObject'],
+    resources: pdfObjectArns,
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Retry + delete (lectures-api): POST /lectures/{id}/retry, DELETE /lectures/{id}
+// ---------------------------------------------------------------------------
+// Retry with a saved transcript starts generate-notes directly (async invoke).
+backend.lecturesApi.addEnvironment('GENERATE_NOTES_FUNCTION', notesFunction.functionName);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'InvokeGenerateNotes',
+    actions: ['lambda:InvokeFunction'],
+    resources: [notesFunction.functionArn],
+  }),
+);
+// Retry checks whether the transcript exists (HeadObject needs s3:GetObject).
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'CheckTranscriptExists',
+    actions: ['s3:GetObject'],
+    resources: [bucket.arnForObjects('processed/*/transcript.json')],
+  }),
+);
+// Delete: the record, its files (upload, transcript, 3 PDFs) and its Transcribe job.
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'DeleteLectureRecord',
+    actions: ['dynamodb:DeleteItem'],
+    resources: [lecturesTable.tableArn],
+  }),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'DeleteLectureFiles',
+    actions: ['s3:DeleteObject'],
+    resources: [
+      bucket.arnForObjects('lectures/*'),
+      bucket.arnForObjects('processed/*/transcript.json'),
+      ...pdfObjectArns,
+    ],
+  }),
+);
+apiFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'DeleteTranscriptionJobs',
+    actions: ['transcribe:DeleteTranscriptionJob'],
+    resources: [
+      apiStack.formatArn({ service: 'transcribe', resource: 'transcription-job', resourceName: '*' }),
+    ],
   }),
 );
 

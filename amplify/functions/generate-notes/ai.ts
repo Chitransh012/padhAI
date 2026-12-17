@@ -4,14 +4,15 @@
  * later by rewriting this file only.
  *
  * Today: Google Gemini API (REST, no library needed).
- * - Model gemini-3.8-flash. If its free daily limit is hit (HTTP 429), we switch
- *   to gemini-3.5-flash-lite for the rest of this lecture.
+ * - Notes, flashcards and quiz are 3 separate calls that run at the SAME time
+ *   (Promise.all). Each smaller reply comes back faster than one big reply.
+ * - Model gemini-3.8-flash with a low thinking level (faster replies).
+ * - Temporary problems (HTTP 429, 500, 502, 503, 504, timeout, network error):
+ *   retry gemini-3.8-flash up to 2 times (wait ~5 s, then ~15 s). If it still
+ *   fails, use gemini-3.5-flash-lite (same 2 retries). Each part does this
+ *   on its own.
  * - Each reply must be valid JSON in the API.md format; if not, we ask once more.
- * - Timeouts: 4 min per request; a timed-out request is retried once, then the
- *   fallback model is used. Everything fits in a 9 min budget (Lambda: 10 min).
- * - Low thinking level on the primary model, for faster replies.
- * - Long transcripts: separate calls for notes, flashcards and quiz (run at the
- *   same time), so each reply is smaller and quicker.
+ * - Everything fits in a time budget (default 9 min; the Lambda has 10 min).
  */
 
 // ---------- the shapes from API.md ----------
@@ -55,20 +56,29 @@ const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 /** At least 8192. Extra room because "thinking" tokens can count toward this limit. */
 const MAX_OUTPUT_TOKENS = 16384;
 /**
- * Above this many characters (~30 min of speech) we make 3 separate, smaller
- * calls (notes, flashcards, quiz) and run them at the same time.
+ * The attempts for one part, in order. `waitMs` = pause before the attempt
+ * (backoff). Only temporary errors move on to the next attempt.
  */
-const SPLIT_THRESHOLD_CHARS = 30_000;
+const ATTEMPTS: { model: string; waitMs: number }[] = [
+  { model: PRIMARY_MODEL, waitMs: 0 },
+  { model: PRIMARY_MODEL, waitMs: 5_000 },
+  { model: PRIMARY_MODEL, waitMs: 15_000 },
+  { model: FALLBACK_MODEL, waitMs: 0 },
+  { model: FALLBACK_MODEL, waitMs: 5_000 },
+  { model: FALLBACK_MODEL, waitMs: 15_000 },
+];
+/** HTTP statuses that mean "busy / try again soon". */
+const TEMPORARY_STATUSES = new Set([429, 500, 502, 503, 504]);
 /** One Gemini request may not take longer than this (4 minutes). */
 const CALL_TIMEOUT_MS = 240_000;
 /**
- * All calls for one lecture must finish within this time (9 min), so the Lambda
- * (10 min timeout) always has time left to save the result or mark the lecture
- * "failed" instead of leaving it stuck on "generating".
+ * Default time for all calls of one lecture (9 min), so the Lambda (10 min)
+ * always has time left to save the result or mark the lecture "failed".
+ * The handler passes a tighter deadline based on the Lambda's remaining time.
  */
 const TOTAL_BUDGET_MS = 540_000;
 /** Time kept back from the primary model's attempts, so the lite fallback can still run. */
-const FALLBACK_RESERVE_MS = 60_000;
+const FALLBACK_RESERVE_MS = 75_000;
 /** Don't start a request with less time than this left. */
 const MIN_CALL_MS = 15_000;
 /**
@@ -97,17 +107,7 @@ const NOTES_RULE = 'Notes should be well organized for exam revision.';
 const QUIZ_RULE =
   'Quiz options must be plausible, with exactly one correct answer (answerIndex is 0, 1, 2, or 3).';
 
-/** The full prompt: notes + flashcards + quiz in one reply. */
-const FULL_PROMPT = `${INTRO}
-{
-${NOTES_SCHEMA},
-${FLASHCARDS_SCHEMA},
-${QUIZ_SCHEMA}
-}
-Include 10 flashcards and 10 quiz questions. Write in clear English. ${NOTES_RULE} ${QUIZ_RULE}
-TRANSCRIPT: `;
-
-/** Split prompts for long transcripts: one part per call. */
+/** One prompt per part; the 3 calls run at the same time. */
 const PART_PROMPTS = {
   notes: `${INTRO}
 {
@@ -207,34 +207,56 @@ type GeminiResponse = {
   usageMetadata?: Record<string, number>;
 };
 
-/** HTTP 429: free daily limit / rate limit. Switches ALL later calls to the fallback model. */
-class QuotaError extends Error {}
-/** The request took longer than its timeout. Retried once, then the fallback model is tried. */
-class CallTimeoutError extends Error {}
+/** Busy / slow / rate-limited: worth trying again after a pause. */
+class TemporaryError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'rate-limit' | 'server' | 'timeout' | 'network',
+  ) {
+    super(message);
+  }
+}
 /** HTTP 400 about the thinking setting: retry the same call without it. */
 class ThinkingConfigError extends Error {}
+/** Another part failed for good, so this one was stopped. */
+class CancelledError extends Error {}
 
 const SETUP_PROBLEM =
   'Notes could not be generated because of a server setup problem. Please try again later.';
 const TOO_SLOW =
-  'The AI service is slow right now and didn’t finish in time. Please try uploading again in a few minutes.';
+  'The AI service is slow right now and didn’t finish in time. Please try again in a few minutes.';
+const BUSY = 'The AI service is busy right now. Please try again in a few minutes.';
+const DAILY_LIMIT = 'The AI service has reached its daily limit. Please try again tomorrow.';
 
-/** Shared by all calls for one lecture. */
+/** Shared by the 3 parallel parts of one lecture. */
 type Session = {
-  /** Starts as the primary model; becomes the fallback for good after a 429. */
-  model: string;
   modelsUsed: Set<string>;
   deadline: number;
   /** Set if the API rejects thinkingConfig, so we stop sending it. */
   thinkingUnsupported: boolean;
+  /** Aborted when one part fails for good: the other parts stop too. */
+  cancel: AbortController;
 };
 
 function log(message: string, details: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ message, ...details }));
 }
 
-const isTimeout = (err: unknown) =>
-  err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+/** Waits `ms`, but stops early (with CancelledError) if the session is cancelled. */
+function sleep(session: Session, ms: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (session.cancel.signal.aborted) return reject(new CancelledError('cancelled'));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new CancelledError('cancelled'));
+    };
+    const timer = setTimeout(() => {
+      session.cancel.signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    session.cancel.signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /** One HTTP request to Gemini. Logs how long it took, whatever the outcome. */
 async function callModel(
@@ -273,15 +295,10 @@ async function callModel(
           ...(useThinkingConfig ? { thinkingConfig: PRIMARY_THINKING_CONFIG } : {}),
         },
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), session.cancel.signal]),
     });
 
-    // Only 429 (rate / free daily limit) switches everything to the fallback model.
-    if (res.status === 429) {
-      logCall('429 rate limit');
-      throw new QuotaError(`${model}: 429 ${(await res.text()).slice(0, 300)}`);
-    }
-    // 401/403: the key itself is wrong. No fallback and no retry; same key would fail again.
+    // 401/403: the key itself is wrong. No retry, no fallback: the same key would fail again.
     if (res.status === 401 || res.status === 403) {
       const body = (await res.text()).slice(0, 500);
       logCall(`HTTP ${res.status}`);
@@ -303,6 +320,12 @@ async function callModel(
       // Error bodies never contain the key; keep only the start.
       const body = (await res.text()).slice(0, 500);
       logCall(`HTTP ${res.status}`);
+      if (TEMPORARY_STATUSES.has(res.status)) {
+        throw new TemporaryError(
+          `${model}: HTTP ${res.status} ${body}`,
+          res.status === 429 ? 'rate-limit' : 'server',
+        );
+      }
       if (res.status === 400 && useThinkingConfig && /thinking/i.test(body)) {
         throw new ThinkingConfigError(`${model}: thinkingConfig rejected: ${body}`);
       }
@@ -310,14 +333,18 @@ async function callModel(
     }
     data = (await res.json()) as GeminiResponse;
   } catch (err) {
-    if (isTimeout(err)) {
-      logCall('timeout');
-      throw new CallTimeoutError(`${model}: no reply within ${Math.round(timeoutMs / 1000)} s`);
+    if (session.cancel.signal.aborted) {
+      logCall('cancelled');
+      throw new CancelledError(`${part}: cancelled because another part failed`);
     }
-    if (err instanceof QuotaError || err instanceof AiError || err instanceof ThinkingConfigError) throw err;
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      logCall('timeout');
+      throw new TemporaryError(`${model}: no reply within ${Math.round(timeoutMs / 1000)} s`, 'timeout');
+    }
+    if (err instanceof TemporaryError || err instanceof AiError || err instanceof ThinkingConfigError) throw err;
     if (err instanceof Error && err.message.startsWith(`${model}: HTTP`)) throw err;
     logCall('network error', { error: (err as Error).message });
-    throw new Error(`Gemini request failed: ${(err as Error).name}: ${(err as Error).message}`);
+    throw new TemporaryError(`Gemini request failed: ${(err as Error).name}: ${(err as Error).message}`, 'network');
   }
 
   const candidate = data.candidates?.[0];
@@ -335,70 +362,60 @@ async function callModel(
 }
 
 /**
- * Gets one reply, handling the slow and busy cases:
- * - 429 on the primary model: switch to the fallback model (for this and all later calls)
- * - timeout on the primary model: retry once; if it times out again, use the
- *   fallback model for this call
- * - thinkingConfig rejected: retry without it
- * Everything stays inside the session's time budget.
+ * Gets one reply for one part, going through ATTEMPTS:
+ * gemini-3.8-flash, retry after ~5 s, retry after ~15 s, then gemini-3.5-flash-lite
+ * (same 2 retries). Only temporary errors (429/5xx/timeout/network) move to the next
+ * attempt; anything else fails at once. Everything stays inside the time budget.
  */
-async function callWithFallback(session: Session, prompt: string, part: string): Promise<string> {
-  let model = session.model;
-  let timeouts = 0;
-  let attempt = 0;
-
-  for (;;) {
-    attempt++;
-    const remaining = session.deadline - Date.now();
-    // The primary model may not use the last minute: that is kept for the fallback.
-    const reserve = model === FALLBACK_MODEL ? 0 : FALLBACK_RESERVE_MS;
-    const timeoutMs = Math.min(CALL_TIMEOUT_MS, remaining - reserve);
+async function callWithRetries(session: Session, prompt: string, part: string): Promise<string> {
+  let lastError: TemporaryError | undefined;
+  let i = 0;
+  while (i < ATTEMPTS.length) {
+    const { model, waitMs } = ATTEMPTS[i];
+    const isPrimary = model === PRIMARY_MODEL;
+    // The primary model may not use the last part of the budget: that is kept for the fallback.
+    const reserve = isPrimary ? FALLBACK_RESERVE_MS : 0;
+    const timeoutMs = Math.min(CALL_TIMEOUT_MS, session.deadline - Date.now() - waitMs - reserve);
     if (timeoutMs < MIN_CALL_MS) {
-      if (model !== FALLBACK_MODEL) {
-        log('Not enough time left for the primary model, using fallback', { part, remainingMs: remaining });
-        model = FALLBACK_MODEL;
+      if (isPrimary) {
+        log('Not enough time left for the primary model, using fallback', { part });
+        i = ATTEMPTS.findIndex((a) => a.model === FALLBACK_MODEL);
         continue;
       }
-      throw new AiError(`Out of time for Gemini calls (${part})`, TOO_SLOW);
+      break; // out of time
+    }
+    if (waitMs > 0) {
+      log('Waiting before retry', { part, model, waitMs, lastError: lastError?.message.slice(0, 200) });
+      await sleep(session, waitMs);
     }
 
     try {
-      const text = await callModel(session, model, prompt, timeoutMs, part, attempt);
+      const text = await callModel(session, model, prompt, timeoutMs, part, i + 1);
       session.modelsUsed.add(model);
       return text;
     } catch (err) {
       if (err instanceof ThinkingConfigError) {
         log('Gemini rejected thinkingConfig; retrying without it', { part, model });
         session.thinkingUnsupported = true;
-        continue;
+        continue; // same attempt again, without thinkingConfig
       }
-      if (err instanceof QuotaError) {
-        if (model === FALLBACK_MODEL) {
-          throw new AiError(err.message, 'The AI service has reached its daily limit. Please try again tomorrow.');
-        }
-        log('Primary model hit its limit (429), switching to fallback for the rest of this lecture', {
-          part,
-          from: model,
-          to: FALLBACK_MODEL,
-        });
-        session.model = FALLBACK_MODEL;
-        model = FALLBACK_MODEL;
-        continue;
-      }
-      if (err instanceof CallTimeoutError) {
-        if (model === FALLBACK_MODEL) throw new AiError(err.message, TOO_SLOW);
-        timeouts++;
-        if (timeouts === 1) {
-          log('Gemini timed out, retrying once', { part, model });
-        } else {
-          log('Gemini timed out twice, switching to fallback for this part', { part, from: model, to: FALLBACK_MODEL });
-          model = FALLBACK_MODEL;
-        }
-        continue;
-      }
-      throw err;
+      if (!(err instanceof TemporaryError)) throw err;
+      lastError = err;
+      const next = ATTEMPTS[i + 1];
+      log('Temporary Gemini error', {
+        part,
+        model,
+        kind: err.kind,
+        next: next ? (next.model === model ? `retry ${model}` : `fall back to ${next.model}`) : 'give up',
+      });
+      i++;
     }
   }
+
+  const message = lastError?.message ?? `Out of time for Gemini calls (${part})`;
+  if (!lastError || lastError.kind === 'timeout') throw new AiError(message, TOO_SLOW);
+  if (lastError.kind === 'rate-limit') throw new AiError(message, DAILY_LIMIT);
+  throw new AiError(message, BUSY);
 }
 
 /**
@@ -411,12 +428,15 @@ async function askForJson<T>(
   prompt: string,
   parse: (json: Record<string, unknown>) => T,
 ): Promise<T> {
+  const started = Date.now();
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const text = await callWithFallback(session, prompt, part);
+    const text = await callWithRetries(session, prompt, part);
     try {
       const json = JSON.parse(stripFences(text));
       if (!isObject(json)) throw new Error('reply is not a JSON object');
-      return parse(json);
+      const result = parse(json);
+      log('Part done', { part, ms: Date.now() - started });
+      return result;
     } catch (err) {
       log('Invalid JSON from Gemini', {
         part,
@@ -431,45 +451,52 @@ async function askForJson<T>(
 
 // ---------- the one public function ----------
 
-/** Turns a lecture transcript into notes, flashcards and quiz (API.md format). */
-export async function generateStudyMaterial(transcript: string): Promise<StudyMaterial> {
-  const session: Session = {
-    model: PRIMARY_MODEL,
-    modelsUsed: new Set(),
-    deadline: Date.now() + TOTAL_BUDGET_MS,
-    thinkingUnsupported: false,
-  };
-  const split = transcript.length > SPLIT_THRESHOLD_CHARS;
+/**
+ * Turns a lecture transcript into notes, flashcards and quiz (API.md format).
+ * `deadline` (ms timestamp): all Gemini calls must be finished by then.
+ */
+export async function generateStudyMaterial(
+  transcript: string,
+  options: { deadline?: number } = {},
+): Promise<StudyMaterial> {
   const started = Date.now();
-  log('Generating study material', { transcriptChars: transcript.length, split });
+  const session: Session = {
+    modelsUsed: new Set(),
+    deadline: Math.min(options.deadline ?? Infinity, started + TOTAL_BUDGET_MS),
+    thinkingUnsupported: false,
+    cancel: new AbortController(),
+  };
+  log('Generating study material', {
+    transcriptChars: transcript.length,
+    budgetMs: session.deadline - started,
+  });
+
+  // If one part fails for good, stop the others (no point waiting for them).
+  const run = <T>(p: Promise<T>) =>
+    p.catch((err) => {
+      session.cancel.abort();
+      throw err;
+    });
 
   try {
-    if (!split) {
-      const result = await askForJson(session, 'notes+flashcards+quiz', FULL_PROMPT + transcript, (j) => ({
-        notes: validateNotes(j.notes),
-        flashcards: validateFlashcards(j.flashcards),
-        quiz: validateQuiz(j.quiz),
-      }));
-      log('All Gemini calls done', { totalMs: Date.now() - started });
-      return { ...result, models: [...session.modelsUsed] };
-    }
-
-    // Long lecture: 3 smaller calls, run at the same time so the total stays short.
+    // 3 smaller calls at the same time: total time ≈ the slowest one.
     const [notes, flashcards, quiz] = await Promise.all([
-      askForJson(session, 'notes', PART_PROMPTS.notes + transcript, (j) => validateNotes(j.notes)),
-      askForJson(session, 'flashcards', PART_PROMPTS.flashcards + transcript, (j) =>
-        validateFlashcards(j.flashcards),
+      run(askForJson(session, 'notes', PART_PROMPTS.notes + transcript, (j) => validateNotes(j.notes))),
+      run(
+        askForJson(session, 'flashcards', PART_PROMPTS.flashcards + transcript, (j) =>
+          validateFlashcards(j.flashcards),
+        ),
       ),
-      askForJson(session, 'quiz', PART_PROMPTS.quiz + transcript, (j) => validateQuiz(j.quiz)),
+      run(askForJson(session, 'quiz', PART_PROMPTS.quiz + transcript, (j) => validateQuiz(j.quiz))),
     ]);
-    log('All Gemini calls done', { totalMs: Date.now() - started });
+    log('All Gemini calls done', { totalMs: Date.now() - started, models: [...session.modelsUsed] });
     return { notes, flashcards, quiz, models: [...session.modelsUsed] };
   } catch (err) {
     log('Gemini calls failed', { totalMs: Date.now() - started, error: (err as Error).message });
     if (err instanceof AiError) throw err;
     throw new AiError(
       (err as Error).message,
-      'We couldn’t generate notes for this lecture. Please try uploading it again.',
+      'We couldn’t generate notes for this lecture. Please try again.',
     );
   }
 }
