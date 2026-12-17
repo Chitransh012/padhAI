@@ -8,7 +8,7 @@
  */
 export const ALLOWED_ORIGINS: string[] = [
   'http://localhost:5173', // npm run dev
-  // 'https://main.<appId>.amplifyapp.com', // live Amplify domain: add it here
+  'https://padhai.amplify.app', // live site (Amplify Hosting)
 ];
 
 /**

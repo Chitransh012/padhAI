@@ -41,4 +41,6 @@ CLAUDE.local.md
 node_modules
 .amplify
 amplify_outputs*
+# The permanent prod backend's outputs ARE committed: the hosted frontend builds with them.
+!amplify_outputs.prod.json
 amplifyconfiguration*
