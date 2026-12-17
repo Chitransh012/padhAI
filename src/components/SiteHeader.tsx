@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Logo } from './Logo.tsx'
+import { SignInOrDashboardLink } from './SignInOrDashboardLink.tsx'
 
 export function SiteHeader() {
   return (
@@ -11,7 +12,7 @@ export function SiteHeader() {
           <a href="#features" className="btn btn-ghost btn-sm">Features</a>
         </nav>
         <div className="flex items-center gap-2">
-          <Link to="/signin" className="btn btn-ghost btn-sm">Sign in</Link>
+          <SignInOrDashboardLink className="btn btn-ghost btn-sm" />
           <Link to="/signup" className="btn btn-primary btn-sm">Get started</Link>
         </div>
       </div>

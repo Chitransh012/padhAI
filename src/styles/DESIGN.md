@@ -24,6 +24,7 @@ Light **paper** surfaces are used for the things you read or focus on: sign-in d
 | `brand-400` | `#5B9BFF` | Links and blue text on ink |
 | `spark-500` | `#E95C14` | Logo orange: eyebrow squares, dots, progress |
 | `spark-400` | `#FF7A3D` | Orange text on ink |
+| `danger-on-paper` / `success-on-paper` | `#B91C1C` / `#047857` | Error and success text on paper (6.1:1 / 5.2:1). The `danger` and `success` colours are for ink only |
 
 **Rule: orange means "AI is working".** Use it for the `generating` status, progress and small markers, and never for a big button. Blue is the action colour.
 

@@ -1,3 +1,4 @@
+import './lib/amplify.ts' // must run before anything uses Amplify
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'

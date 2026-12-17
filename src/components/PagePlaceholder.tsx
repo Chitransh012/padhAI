@@ -3,12 +3,24 @@ import { Link } from 'react-router-dom'
 import { Logo } from './Logo.tsx'
 
 /** Temporary shell for screens that aren't built yet. */
-export function PagePlaceholder({ eyebrow, title, children }: { eyebrow: string; title: string; children?: ReactNode }) {
+export function PagePlaceholder({
+  eyebrow,
+  title,
+  actions,
+  children,
+}: {
+  eyebrow: string
+  title: string
+  /** Shown on the right of the header (e.g. Logout). */
+  actions?: ReactNode
+  children?: ReactNode
+}) {
   return (
     <>
       <header className="border-b border-line">
-        <div className="page flex h-16 items-center">
+        <div className="page flex h-16 items-center justify-between gap-4">
           <Logo />
+          {actions}
         </div>
       </header>
       <main className="page py-20">

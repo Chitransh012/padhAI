@@ -16,6 +16,7 @@ import { SiteHeader } from '../components/SiteHeader.tsx'
 import { SiteFooter } from '../components/SiteFooter.tsx'
 import { Reveal } from '../components/Reveal.tsx'
 import { HeroVisual } from '../components/home/HeroVisual.tsx'
+import { SignInOrDashboardLink } from '../components/SignInOrDashboardLink.tsx'
 
 export default function Home() {
   return (
@@ -73,9 +74,7 @@ function Hero() {
               Get started
               <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
             </Link>
-            <Link to="/signin" className="btn btn-secondary btn-lg">
-              Sign in
-            </Link>
+            <SignInOrDashboardLink className="btn btn-secondary btn-lg" />
           </div>
         </div>
 
@@ -363,9 +362,7 @@ function ClosingCta() {
             Get started
             <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
-          <Link to="/signin" className="btn btn-secondary btn-lg">
-            Sign in
-          </Link>
+          <SignInOrDashboardLink className="btn btn-secondary btn-lg" />
         </div>
       </Reveal>
     </section>
