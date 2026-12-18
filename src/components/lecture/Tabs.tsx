@@ -52,11 +52,11 @@ export function Tabs<Id extends string>({
             tabIndex={active ? 0 : -1}
             onClick={() => onSelect(t.id)}
             onKeyDown={(e) => onKeyDown(e, i)}
-            className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors ${
+            className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-colors sm:px-3 ${
               active ? 'bg-ink-700 text-fg shadow-card' : 'text-fg-muted hover:bg-ink-800 hover:text-fg'
             }`}
           >
-            <t.icon className={`size-4 ${active ? 'text-brand-400' : ''}`} aria-hidden="true" />
+            <t.icon className={`hidden size-4 sm:block ${active ? 'text-brand-400' : ''}`} aria-hidden="true" />
             {t.label}
             {t.count !== undefined && (
               <span className={`rounded-sm px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${active ? 'bg-brand-600/20 text-brand-300' : 'bg-ink-800 text-fg-subtle'}`}>

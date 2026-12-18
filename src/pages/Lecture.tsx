@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, FileQuestion, Layers, ListChecks, NotebookText } from 'lucide-react'
+import { ArrowLeft, FileQuestion, Layers, ListChecks, NotebookText, Sparkles } from 'lucide-react'
 import { AppHeader } from '../components/AppHeader.tsx'
 import { LectureHeader } from '../components/lecture/LectureHeader.tsx'
 import { MediaPlayer } from '../components/lecture/MediaPlayer.tsx'
@@ -9,6 +9,8 @@ import { NotesView } from '../components/lecture/NotesView.tsx'
 import { FlashcardsView } from '../components/lecture/FlashcardsView.tsx'
 import { QuizView } from '../components/lecture/QuizView.tsx'
 import { Downloads } from '../components/lecture/Downloads.tsx'
+import { AskView } from '../components/lecture/AskView.tsx'
+import { useLectureChat } from '../components/lecture/useLectureChat.ts'
 import { FailedView, ProcessingView } from '../components/lecture/ProcessingView.tsx'
 import { FormAlert } from '../components/form/FormAlert.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
@@ -17,8 +19,8 @@ import { restartLecture } from '../lib/retry-lecture.ts'
 import { useSignInAgain } from '../auth/useSignInAgain.ts'
 import type { LectureDetail } from '../types/lecture.ts'
 
-type TabId = 'notes' | 'flashcards' | 'quiz'
-const TAB_IDS: TabId[] = ['notes', 'flashcards', 'quiz']
+type TabId = 'notes' | 'flashcards' | 'quiz' | 'ask'
+const TAB_IDS: TabId[] = ['notes', 'flashcards', 'quiz', 'ask']
 
 type Load = { state: 'loading' } | { state: 'error' } | { state: 'done'; lecture: LectureDetail | null }
 
@@ -161,6 +163,7 @@ export default function Lecture() {
         {load.state === 'done' &&
           (load.lecture ? (
             <LectureContent
+              key={load.lecture.lectureId}
               lecture={load.lecture}
               onDelete={() => {
                 setDeleteError(null)
@@ -208,11 +211,14 @@ function LectureContent({ lecture, onDelete, onRetry, retrying, retryError }: Co
 
   const { notes, flashcards, quiz } = lecture
   const ready = lecture.status === 'ready' && notes && flashcards && quiz
+  // Chat lives here (not in the tab panel) so switching tabs doesn't lose an answer on its way.
+  const chat = useLectureChat(lecture.lectureId)
 
   const tabs: TabItem<TabId>[] = [
     { id: 'notes', label: 'Notes', icon: NotebookText },
     { id: 'flashcards', label: 'Flashcards', icon: Layers, count: flashcards?.length },
     { id: 'quiz', label: 'Quiz', icon: ListChecks, count: quiz?.length },
+    { id: 'ask', label: 'Ask AI', icon: Sparkles },
   ]
 
   return (
@@ -249,6 +255,7 @@ function LectureContent({ lecture, onDelete, onRetry, retrying, retryError }: Co
                 {tab === 'notes' && <NotesView notes={notes} />}
                 {tab === 'flashcards' && <FlashcardsView cards={flashcards} />}
                 {tab === 'quiz' && <QuizView questions={quiz} onReviewFlashcards={() => selectTab('flashcards')} />}
+                {tab === 'ask' && <AskView chat={chat} notes={notes} />}
               </div>
             </>
           )}

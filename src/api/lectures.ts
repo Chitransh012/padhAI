@@ -194,3 +194,24 @@ export async function getPdfUrl(id: string, type: PdfType): Promise<string> {
   const { url } = await request<{ url: string }>('GET', `/lectures/${enc(id)}/pdf/${type}`)
   return url
 }
+
+/** Longest question POST /lectures/{id}/ask accepts. */
+export const ASK_MAX_CHARS = 500
+
+/**
+ * POST /lectures/{id}/ask — the AI tutor's plain-text answer (may contain "- " bullet lines).
+ * Can take up to ~25 s. Errors: 400 bad question, 404 not found, 409 not ready,
+ * 429 daily limit, 503 tutor busy, 500 server problem (see API.md).
+ */
+export async function askLecture(id: string, question: string): Promise<string> {
+  if (usingMockApi) {
+    await new Promise((r) => setTimeout(r, 1800))
+    // Preview the error states with ?ask=429 / ?ask=503 / ?ask=500
+    const demo = Number(new URLSearchParams(window.location.search).get('ask'))
+    if (demo) throw new ApiError(demo, JSON.stringify({ message: `Mock ${demo}` }))
+    return `Here's what the lecture says about that (mock answer):\n- The professor introduces the idea with an example first.\n- Then the key definition is given and revisited at the end.\n\nYou asked: “${question}”`
+  }
+  const { answer } = await request<{ answer: string }>('POST', `/lectures/${enc(id)}/ask`, { question })
+  if (typeof answer !== 'string') throw new ApiError(500, 'POST /ask did not return an answer')
+  return answer
+}
