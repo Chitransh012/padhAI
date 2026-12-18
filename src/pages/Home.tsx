@@ -9,6 +9,9 @@ import {
   GraduationCap,
   Layers,
   ListChecks,
+  MessageCircleQuestionMark,
+  SendHorizontal,
+  Sparkles,
   Upload,
   type LucideIcon,
 } from 'lucide-react'
@@ -38,7 +41,12 @@ export default function Home() {
 
 /* ------------------------------------------------------------------ */
 
-const heroPoints = ['Audio or video, up to 4 hours', 'Notes, flashcards & quiz', 'Download everything as PDF']
+const heroPoints = [
+  'Audio or video, up to 4 hours',
+  'Notes, flashcards & quiz',
+  'Ask doubts about your lecture',
+  'Download everything as PDF',
+]
 
 function Hero() {
   return (
@@ -51,11 +59,11 @@ function Hero() {
             className="mt-5 animate-fade-up text-4xl font-semibold sm:text-5xl lg:text-6xl"
             style={{ animationDelay: '80ms' }}
           >
-            Turn any lecture into notes, flashcards <span className="text-brand-400">&amp;</span> quizzes
+            Turn any lecture into notes, quizzes <span className="text-brand-400">&amp;</span> your own AI tutor
           </h1>
           <p className="mt-6 max-w-xl animate-fade-up text-lg text-fg-muted" style={{ animationDelay: '160ms' }}>
-            Upload your class recording and padhAI listens for you. Get clean notes, ready-made flashcards and a
-            practice quiz, so you can spend your time revising instead of rewinding.
+            Upload your class recording and padhAI listens for you. Get clean notes, flashcards and a practice quiz,
+            then ask any doubt and get answers from what your professor actually said.
           </p>
 
           <ul className="mt-8 space-y-2.5 animate-fade-up" style={{ animationDelay: '240ms' }}>
@@ -102,7 +110,7 @@ const steps: { icon: LucideIcon; title: string; body: string }[] = [
   {
     icon: GraduationCap,
     title: 'Study',
-    body: 'Read the notes, flip through flashcards and take the quiz. Download it all for the night before the exam.',
+    body: 'Read the notes, flip through flashcards, take the quiz and ask the AI tutor anything you didn’t get. Download it all for exam night.',
   },
 ]
 
@@ -212,6 +220,16 @@ function Features() {
           >
             <PdfDemo />
           </FeatureCard>
+          <FeatureCard
+            icon={MessageCircleQuestionMark}
+            label="05"
+            title="Ask your doubts"
+            body="Didn't get a concept? Ask the AI tutor. It answers from your lecture's own transcript and notes, and tells you when the lecture didn't cover it."
+            delay={0}
+            wide
+          >
+            <AskDemo />
+          </FeatureCard>
         </div>
       </div>
     </section>
@@ -224,6 +242,7 @@ function FeatureCard({
   title,
   body,
   delay,
+  wide = false,
   children,
 }: {
   icon: LucideIcon
@@ -231,11 +250,18 @@ function FeatureCard({
   title: string
   body: string
   delay: number
+  /** Spans both columns on md+, with the demo beside the text. */
+  wide?: boolean
   children: ReactNode
 }) {
   return (
-    <Reveal delay={delay} className="card flex flex-col gap-6 transition-colors hover:border-line-strong lg:p-8">
-      <div className="flex items-start justify-between gap-4">
+    <Reveal
+      delay={delay}
+      className={`card flex flex-col gap-6 transition-colors hover:border-line-strong lg:p-8 ${
+        wide ? 'md:col-span-2 md:flex-row md:items-center md:gap-10 lg:gap-14' : ''
+      }`}
+    >
+      <div className={`flex items-start justify-between gap-4 ${wide ? 'md:flex-1' : ''}`}>
         <div>
           <span className="font-mono text-xs text-fg-subtle tabular-nums">{label}</span>
           <h3 className="mt-2 text-xl font-semibold">{title}</h3>
@@ -245,7 +271,7 @@ function FeatureCard({
           <Icon className="size-5 text-brand-400" strokeWidth={1.75} aria-hidden="true" />
         </span>
       </div>
-      <div className="mt-auto">{children}</div>
+      <div className={wide ? 'md:flex-1' : 'mt-auto'}>{children}</div>
     </Reveal>
   )
 }
@@ -343,6 +369,39 @@ function PdfDemo() {
           <p className="mt-2 truncate text-center font-mono text-[11px] text-fg-muted">{name}.pdf</p>
         </div>
       ))}
+    </div>
+  )
+}
+
+function AskDemo() {
+  return (
+    <div aria-hidden="true" className="rounded-md border border-line bg-ink-950 p-4">
+      <div className="flex justify-end">
+        <p className="max-w-[85%] rounded-lg rounded-br-sm border border-brand-500/40 bg-brand-600/15 px-3 py-2 text-sm">
+          Why is building a heap O(n), not O(n log n)?
+        </p>
+      </div>
+      <p className="mt-3 flex items-center gap-1.5 font-mono text-[11px] tracking-widest text-fg-subtle uppercase">
+        <Sparkles className="size-3 text-spark-400" />
+        padhAI tutor
+      </p>
+      <div className="mt-1.5 max-w-[92%] rounded-lg rounded-tl-sm border border-line bg-ink-800 px-3 py-2.5 text-sm">
+        <p>In the lecture, the professor explains it with the tree's shape:</p>
+        <ul className="mt-1.5 space-y-1 text-fg-muted">
+          {['Half the nodes are leaves and never move', 'Only a few nodes sift down the full height', 'So the total work adds up to about 2n'].map((t) => (
+            <li key={t} className="flex gap-2">
+              <span className="mt-2 size-1 shrink-0 rounded-full bg-brand-400" />
+              {t}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="mt-4 flex items-center gap-2 rounded-md border border-line bg-ink-800 py-1.5 pr-1.5 pl-3">
+        <span className="flex-1 truncate text-sm text-fg-subtle">Ask a doubt about this lecture…</span>
+        <span className="grid size-8 place-items-center rounded-md bg-brand-600 text-white">
+          <SendHorizontal className="size-4" />
+        </span>
+      </div>
     </div>
   )
 }
