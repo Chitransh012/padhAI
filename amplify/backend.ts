@@ -9,6 +9,7 @@ import { auth } from './auth/resource';
 import { storage } from './storage/resource';
 import { lecturesApi } from './functions/lectures-api/resource';
 import { generateNotes } from './functions/generate-notes/resource';
+import { askLecture } from './functions/ask-lecture/resource';
 import { allowedOrigins } from './allowed-origins';
 
 /**
@@ -23,6 +24,7 @@ const backend = defineBackend({
   storage,
   lecturesApi,
   generateNotes,
+  askLecture,
 });
 
 // ---------------------------------------------------------------------------
@@ -219,6 +221,8 @@ lecture.addMethod('DELETE', integration, withAuth);
 lecture.addResource('retry').addMethod('POST', integration, withAuth);
 // /lectures/{id}/pdf/{type}
 lecture.addResource('pdf').addResource('{type}').addMethod('GET', integration, withAuth);
+// /lectures/{id}/ask – doubt solver, its own Lambda (set up further down)
+const askResource = lecture.addResource('ask');
 
 // Put the API URL in amplify_outputs.json → custom.API.padhaiApi.endpoint
 // (the frontend reads it from there; see src/api/lectures.ts).
@@ -345,3 +349,51 @@ new events.Rule(notesStack, 'TranscribeJobFinishedRule', {
   },
   targets: [new targets.LambdaFunction(notesFunction, { retryAttempts: 2 })],
 });
+
+// ---------------------------------------------------------------------------
+// Doubt solver (AI tutor): POST /lectures/{id}/ask → ask-lecture Lambda → Gemini.
+// Same Cognito authorizer and CORS as the other routes.
+// ---------------------------------------------------------------------------
+const askFunction = backend.askLecture.resources.lambda;
+
+// Daily question counter: one item per user per day (India time), e.g.
+// { userId, day: "2026-12-18", count: 3, expiresAt }. expiresAt (TTL) lets
+// DynamoDB delete old days by itself.
+const askUsageTable = new dynamodb.Table(apiStack, 'AskUsageTable', {
+  partitionKey: { name: 'userId', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'day', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  timeToLiveAttribute: 'expiresAt',
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+backend.askLecture.addEnvironment('TABLE_NAME', lecturesTable.tableName);
+backend.askLecture.addEnvironment('USAGE_TABLE_NAME', askUsageTable.tableName);
+backend.askLecture.addEnvironment('BUCKET_NAME', bucket.bucketName);
+backend.askLecture.addEnvironment('ALLOWED_ORIGINS', corsOrigins.join(','));
+backend.askLecture.addEnvironment('ASK_DAILY_LIMIT', '30');
+
+// Least privilege: read the caller's lecture, read its transcript, count questions.
+askFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadLecture',
+    actions: ['dynamodb:GetItem'],
+    resources: [lecturesTable.tableArn],
+  }),
+);
+askFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'ReadTranscripts',
+    actions: ['s3:GetObject'],
+    resources: [bucket.arnForObjects('processed/*/transcript.json')],
+  }),
+);
+askFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    sid: 'CountQuestions',
+    actions: ['dynamodb:UpdateItem'],
+    resources: [askUsageTable.tableArn],
+  }),
+);
+
+askResource.addMethod('POST', new apigateway.LambdaIntegration(askFunction), withAuth);
