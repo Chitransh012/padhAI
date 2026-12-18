@@ -15,7 +15,7 @@ const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 /** Budget for all Gemini calls of one question. */
 export const GEMINI_BUDGET_MS = 20_000;
 /** The primary model may use at most this much, so the Lite fallback always has time. */
-const PRIMARY_MAX_MS = 13_000;
+const PRIMARY_MAX_MS = 8_000; // so Lite gets at least 12 s of the 20 s budget
 /** Don't start the fallback with less time than this. */
 const FALLBACK_MIN_MS = 3_000;
 /** Answers are short; extra room because "thinking" tokens can count toward the limit. */
