@@ -6,8 +6,6 @@ padhAI is a web app for college students. Upload a class recording (audio or vid
 
 Built for the **AWS Winter Hacks** hackathon.
 
-🌐 **Live app:** https://padhai.amplify.app
-
 ---
 
 ## Features
