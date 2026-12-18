@@ -128,7 +128,7 @@ function HowItWorks() {
 
         <div className="relative mt-14">
           {/* Line with a travelling dot, connecting the steps (desktop) */}
-          <div aria-hidden="true" className="absolute inset-x-[16.6%] top-0 hidden h-px bg-line md:block">
+          <div aria-hidden="true" className="absolute inset-x-[16.6%] top-0 hidden h-px overflow-x-clip bg-line md:block">
             <div className="h-full w-full animate-travel">
               <span className="absolute -top-[3px] left-0 size-[7px] rounded-[1px] bg-spark-500 shadow-[0_0_12px_2px_rgb(233_92_20/0.6)]" />
             </div>
@@ -265,7 +265,7 @@ function NotesDemo() {
         ))}
       </div>
       <p className="mt-3 inline-block rounded-sm border border-line px-2 py-1 font-mono text-[11px] text-fg-muted">
-        Key term Â· heap property
+        Key term · heap property
       </p>
     </div>
   )
@@ -286,12 +286,12 @@ function FlashcardDemo() {
         <div className="flip-front paper flex flex-col justify-between rounded-md! p-4">
           <span className="font-mono text-[11px] tracking-widest text-spark-700 uppercase">Question</span>
           <span className="font-medium">Time complexity of building a heap?</span>
-          <span className="font-mono text-[11px] text-on-paper-muted">Tap to flip â†»</span>
+          <span className="font-mono text-[11px] text-on-paper-muted">Tap to flip ↻</span>
         </div>
         <div className="flip-back flex flex-col justify-between rounded-md border border-brand-500/50 bg-brand-600/15 p-4">
           <span className="font-mono text-[11px] tracking-widest text-brand-300 uppercase">Answer</span>
           <span className="text-lg font-semibold">O(n)</span>
-          <span className="text-xs text-fg-muted">Bottom-up heapify, not n Ã— log n</span>
+          <span className="text-xs text-fg-muted">Bottom-up heapify, not n × log n</span>
         </div>
       </div>
     </button>
